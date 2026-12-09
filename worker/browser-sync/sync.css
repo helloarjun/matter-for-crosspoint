@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; font: 17px/1.5 "Inter", system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; background: Canvas; color: CanvasText; }
+main { max-width: 36rem; margin: clamp(2rem, 7vh, 5rem) auto; padding: 0 1.5rem; }
+h1 { font-size: clamp(1.9rem, 6vw, 2.5rem); letter-spacing: -.04em; line-height: 1.1; margin-bottom: 1rem; }
+form { border-top: 1px solid GrayText; margin-top: 1.5rem; padding-top: 1.25rem; }
+label { display: block; margin: .3rem 0; font-weight: 600; }
+input, select, button { border-radius: .35rem; font: inherit; }
+input, select { width: 100%; padding: .55rem; border: 1px solid GrayText; background: Field; color: FieldText; }
+.hint { margin: .3rem 0 1rem; font-size: .88rem; }
+.row { display: grid; grid-template-columns: 1.3fr 1fr; gap: 1rem; }
+button { margin-top: 1.25rem; background: #305444; color: white; border: 0; padding: .6rem 1.2rem; cursor: pointer; }
+button:disabled { opacity: .65; cursor: wait; }
+:focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+#status { font-weight: 600; }
+#results { padding-left: 1.3rem; overflow-wrap: anywhere; }

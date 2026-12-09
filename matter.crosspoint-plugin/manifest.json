@@ -1,0 +1,24 @@
+{
+  "name": "matter",
+  "title": "Matter",
+  "description": "Read articles and newsletters from your Matter library.",
+  "version": "0.3.0",
+  "compatibility": {
+    "firmware_family": [
+      "crosspoint"
+    ],
+    "plugin_api_min": 1,
+    "requires": [
+      "catalog.lists",
+      "catalog.server_paths",
+      "catalog.list_index_mapping"
+    ]
+  },
+  "files": [
+    "manifest.json",
+    "device.json",
+    "plugin.js",
+    "README.md"
+  ],
+  "mount": "settings"
+}

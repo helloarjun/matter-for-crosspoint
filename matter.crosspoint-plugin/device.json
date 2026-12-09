@@ -1,0 +1,74 @@
+{
+  "title": "Matter",
+  "description": "Fetch articles and newsletters for offline reading.",
+  "config": {
+    "file": "config.json"
+  },
+  "token": {
+    "file": "config.json",
+    "path": "reader_key"
+  },
+  "browse": {
+    "format": "json",
+    "url": "{cfg.server}/library/{list_id}?offset={offset}&limit={limit}",
+    "headers": {
+      "Authorization": "Bearer {token}",
+      "X-Matter-Filenames": "title"
+    },
+    "items": "items",
+    "fields": {
+      "id": "id",
+      "title": "title",
+      "author": "author"
+    },
+    "page_size": 8,
+    "lists": [
+      {
+        "title": "Queue",
+        "url": "{cfg.server}/library/queue?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Starred",
+        "url": "{cfg.server}/library/starred?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Digests",
+        "url": "{cfg.server}/library/digests?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Articles",
+        "url": "{cfg.server}/library/articles?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Newsletters",
+        "url": "{cfg.server}/library/newsletters?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Inbox",
+        "url": "{cfg.server}/library/inbox?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Archive",
+        "url": "{cfg.server}/library/archive?offset={offset}&limit={limit}"
+      }
+    ],
+    "lists_url": "{cfg.server}/tags",
+    "lists_headers": {
+      "Authorization": "Bearer {token}"
+    },
+    "lists_items": "lists",
+    "lists_fields": {
+      "title": "title",
+      "id": "id"
+    }
+  },
+  "download": {
+    "url": "{cfg.server}/books/{id}",
+    "url_path": "path",
+    "headers": {
+      "Authorization": "Bearer {token}"
+    },
+    "dest_dir": "/Matter",
+    "filename": "{id}.epub"
+  }
+}

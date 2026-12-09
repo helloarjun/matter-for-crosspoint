@@ -1,0 +1,9 @@
+.DS_Store
+dist/
+config.json
+*.epub
+*.test
+node_modules/
+.cloudflare/
+.dev.vars*
+.env*

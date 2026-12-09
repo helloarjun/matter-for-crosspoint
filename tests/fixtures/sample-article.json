@@ -1,0 +1,11 @@
+{
+  "id": "itm_SharedFixture42",
+  "title": "Why E-Ink Readers Last Weeks",
+  "url": "https://example.org/essays/e-ink-battery",
+  "author": { "name": "Ada Lovelace" },
+  "site_name": "Paper Weekly",
+  "published_date": "2026-05-01T12:00:00Z",
+  "updated_at": "2026-05-02T09:30:00Z",
+  "expected_stem": "Why E-Ink Readers Last Weeks - 5kk97titncuffrtd12",
+  "markdown": "# Why E-Ink Readers Last Weeks\n\nE-ink screens only draw power when turning a page.\n\n![Chart](https://example.org/chart.png)\n\n> Keep Wi-Fi bursts short and infrequent.\n\n![Diagram](https://example.org/diagram.png)\n\nRead the [reference](https://example.org/ref) offline.\n"
+}

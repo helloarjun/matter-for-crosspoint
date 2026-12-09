@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Matter Browser Sync</title>
+  <link rel="stylesheet" href="./sync.css">
+  <script type="module" src="./page.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>Matter Browser Sync</h1>
+    <p>On your X3, open <strong>Home → File Transfer → Join Network</strong>. Keep the reader on this screen until the transfer finishes.</p>
+    <form id="sync" autocomplete="off">
+      <label for="address">Reader address</label>
+      <input id="address" value="crosspoint.local" required spellcheck="false" autocapitalize="none" aria-describedby="address-help">
+      <p class="hint" id="address-help">Use the address on the reader. Your browser may ask for permission to connect.</p>
+      <label for="token">Matter API token</label>
+      <input id="token" type="password" required autocomplete="off" spellcheck="false" aria-describedby="token-help">
+      <p class="hint" id="token-help">Copy your token from Matter settings. Only Matter receives it. Use trusted Wi-Fi for the EPUB transfer.</p>
+      <div class="row">
+        <div><label for="shelf">Shelf</label>
+          <select id="shelf"><option value="starred">Starred</option><option value="queue">Queue</option><option value="articles">Articles</option><option value="newsletters">Newsletters</option><option value="inbox">Inbox</option></select></div>
+        <div><label for="count">Articles to check</label>
+          <select id="count"><option>1</option><option>3</option><option>5</option><option>10</option></select></div>
+      </div>
+      <button id="submit" type="submit">Sync to Reader</button>
+    </form>
+    <p id="status" role="status"></p>
+    <ul id="results" aria-label="Article transfers"></ul>
+  </main>
+</body>
+</html>
