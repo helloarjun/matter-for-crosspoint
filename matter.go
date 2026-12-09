@@ -274,8 +274,9 @@ func (api *apiClient) digestEPUB(ctx context.Context, id string) ([]byte, error)
 	}
 	var collected []item
 	totalMarkdown := 0
+	oversized := false
 	for _, row := range *page.Results {
-		if len(collected) >= digestMaxItems {
+		if len(collected) >= digestMaxItems || totalMarkdown == digestMaxMarkdown {
 			break
 		}
 		if !validID.MatchString(row.ID) || row.Processing == "processing" {
@@ -283,18 +284,29 @@ func (api *apiClient) digestEPUB(ctx context.Context, id string) ([]byte, error)
 		}
 		var full item
 		if err := api.get(ctx, "/items/"+row.ID, url.Values{"include": {"markdown"}}, &full); err != nil {
+			var p *problem
+			if errors.As(err, &p) && p.status == 404 {
+				continue
+			}
 			return nil, err
 		}
 		if full.ID != row.ID || strings.TrimSpace(full.Markdown) == "" {
 			continue
 		}
-		if len(collected) > 0 && totalMarkdown+len(full.Markdown) > digestMaxMarkdown {
+		if totalMarkdown+len(full.Markdown) > digestMaxMarkdown {
+			if len(collected) == 0 {
+				oversized = true
+				continue
+			}
 			break
 		}
 		collected = append(collected, full)
 		totalMarkdown += len(full.Markdown)
 	}
 	if len(collected) == 0 {
+		if oversized {
+			return nil, fail(413, "These articles exceed the 180 KiB digest limit. Fetch them individually.")
+		}
 		return nil, fail(404, "No readable articles found for this digest.")
 	}
 	return makeDigestEPUB(id, titles[kind]+" · "+label, collected)
@@ -334,6 +346,8 @@ func (c *apiClient) tags(ctx context.Context) ([]tagShelf, error) {
 		return nil, fail(502, "Matter returned an incomplete tag list. Reopen the catalog.")
 	}
 	shelves := []tagShelf{}
+	// Include the encoder's trailing newline in the firmware's 16 KiB limit.
+	size := len(`{"lists":[]}`) + 1
 	for _, tag := range *page.Results {
 		if !validTag.MatchString(tag.ID) || strings.TrimSpace(tag.Name) == "" {
 			continue
@@ -343,12 +357,16 @@ func (c *apiClient) tags(ctx context.Context) ([]tagShelf, error) {
 		if len(runes) > 60 {
 			title = string(runes[:59]) + "…"
 		}
-		shelves = append(shelves, tagShelf{tag.ID, title})
-		data, _ := json.Marshal(shelves)
-		if len(data) > 16*1024-16 {
-			shelves = shelves[:len(shelves)-1]
+		entry := tagShelf{tag.ID, title}
+		data, _ := json.Marshal(entry)
+		size += len(data)
+		if len(shelves) > 0 {
+			size++ // comma
+		}
+		if size > 16*1024 {
 			break
 		}
+		shelves = append(shelves, entry)
 		if len(shelves) == 64 {
 			break
 		}

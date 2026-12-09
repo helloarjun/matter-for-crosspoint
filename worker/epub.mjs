@@ -10,6 +10,9 @@ markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
 };
 
 const xml = '<?xml version="1.0" encoding="UTF-8"?>';
+const encoder = new TextEncoder();
+const chapterTarget = 32 * 1024;
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const style =
   "body{line-height:1.5;margin:0}" +
   "h1,h2,h3{line-height:1.25}" +
@@ -29,11 +32,36 @@ function escape(value) {
 }
 function document(title, body) {
   return xml + '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="und"><head><title>' +
-    title + '</title><style type="text/css">' + style + "</style></head><body>" + body + "</body></html>";
+    title + '</title><link rel="stylesheet" type="text/css" href="reader.css"/></head><body>' + body + "</body></html>";
 }
 function readingMinutes(text) {
-  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  let words = 0;
+  const word = /\S+/g;
+  while (word.test(text)) words++;
   return Math.max(1, Math.round(words / 230));
+}
+// Break oversized plain paragraphs at existing ASCII whitespace. Those bytes
+// cannot bisect a UTF-8 character or an escaped XML entity.
+function splitPlainParagraph(block, encoded) {
+  if (!block.startsWith("<p>") || !block.endsWith("</p>\n") || block.indexOf("<", 3) !== block.length - 5) return [];
+  const parts = [];
+  const end = encoded.length - 5;
+  const budget = chapterTarget - 8;
+  const isSpace = b => b === 32 || b === 9 || b === 10;
+  let start = 3;
+  while (end - start > budget) {
+    let cut = start + budget - 1;
+    while (cut >= start && !isSpace(encoded[cut])) cut--;
+    if (cut < start) {
+      cut = start + budget;
+      while (cut < end && !isSpace(encoded[cut])) cut++;
+      if (cut === end) break;
+    }
+    parts.push("<p>" + decoder.decode(encoded.subarray(start, cut + 1)) + "</p>\n");
+    start = cut + 1;
+  }
+  if (parts.length && start < end) parts.push("<p>" + decoder.decode(encoded.subarray(start, end)) + "</p>\n");
+  return parts;
 }
 function renderArticleChapters(item) {
   const title = escape(item.title?.trim() || item.site_name || "Untitled article");
@@ -52,14 +80,29 @@ function renderArticleChapters(item) {
   const chunks = [];
   let start = 0;
   let body = "";
+  let bodyBytes = 0;
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i].level !== 0 || tokens[i].nesting === 1) continue;
-    body += markdown.renderer.render(tokens.slice(start, i + 1), markdown.options, env);
+    const block = markdown.renderer.render(tokens.slice(start, i + 1), markdown.options, env);
     start = i + 1;
-    if (body.length >= 32000 && start < tokens.length) {
+    const encoded = encoder.encode(block);
+    const size = encoded.length;
+    if (body && bodyBytes + size > chapterTarget) {
       chunks.push(body);
       body = "";
+      bodyBytes = 0;
     }
+    if (size > chapterTarget) {
+      const parts = splitPlainParagraph(block, encoded);
+      if (parts.length) {
+        body = parts.pop();
+        chunks.push(...parts);
+        bodyBytes = encoder.encode(body).length;
+        continue;
+      }
+    }
+    body += block;
+    bodyBytes += size;
   }
   chunks.push(body);
 
@@ -83,7 +126,8 @@ function packEPUB({ id, title, author, url, modified, sections }) {
   const add = (name, value) => { files[name] = strToU8(value); };
   add("META-INF/container.xml", xml + '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
 
-  let manifest = "", spine = "", nav = "", ncx = "";
+  add("EPUB/reader.css", style);
+  let manifest = '<item id="css" href="reader.css" media-type="text/css"/>', spine = "", nav = "", ncx = "";
   sections.forEach((section, index) => {
     const n = index + 1, name = "part-" + n + ".xhtml";
     add("EPUB/" + name, document(section.label, section.body));

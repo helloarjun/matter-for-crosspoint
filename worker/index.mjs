@@ -75,12 +75,15 @@ async function tags(env) {
   const page = await matter(env, "/tags", {limit: 64});
   if (!Array.isArray(page.results)) throw new Problem(502, "Reopen Matter to reload your tags.");
   const lists = [];
+  let size = '{"lists":[]}'.length;
   for (const tag of page.results.slice(0, 64)) {
     if (!tagID.test(tag.id) || !tag.name?.trim()) continue;
     const chars = Array.from("Tag · " + tag.name.trim());
     const title = chars.length > 60 ? chars.slice(0, 59).join("") + "…" : chars.join("");
-    lists.push({id: tag.id, title});
-    if (bytes.encode(JSON.stringify({lists})).byteLength > 16384) { lists.pop(); break; }
+    const entry = {id: tag.id, title};
+    size += bytes.encode(JSON.stringify(entry)).length + Number(lists.length > 0);
+    if (size > 16 * 1024) break;
+    lists.push(entry);
   }
   return json({lists});
 }
@@ -132,8 +135,9 @@ async function digestEdition(env, id) {
   const candidates = page.results.filter(i => itemID.test(i.id) && i.processing_status !== "processing");
   const collected = [];
   let totalMarkdown = 0;
+  let oversized = false;
   for (const row of candidates) {
-    if (collected.length >= digestMaxItems) break;
+    if (collected.length >= digestMaxItems || totalMarkdown === digestMaxMarkdown) break;
     let item;
     try {
       item = await matter(env, "/items/" + row.id, { include: "markdown" });
@@ -142,12 +146,19 @@ async function digestEdition(env, id) {
       throw err;
     }
     if (item.id !== row.id || !item.markdown?.trim()) continue;
-    const size = item.markdown.length;
-    if (collected.length > 0 && totalMarkdown + size > digestMaxMarkdown) break;
+    const size = bytes.encode(item.markdown).byteLength;
+    if (totalMarkdown + size > digestMaxMarkdown) {
+      if (collected.length) break;
+      oversized = true;
+      continue;
+    }
     collected.push(item);
     totalMarkdown += size;
   }
-  if (!collected.length) throw new Problem(404, "No readable articles found for this digest.");
+  if (!collected.length) {
+    if (oversized) throw new Problem(413, "These articles exceed the 180 KiB digest limit. Fetch them individually.");
+    throw new Problem(404, "No readable articles found for this digest.");
+  }
   const body = makeDigestEPUB(id, `${titles[kind]} · ${label}`, collected);
   const path = "/epub/" + id + "/" + await digest(body) + ".epub";
   remember(state(env).editions, path, body, 3);

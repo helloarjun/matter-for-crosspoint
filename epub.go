@@ -2,11 +2,11 @@ package main
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"fmt"
 	"hash/crc32"
 	"html"
-	"io"
 	"strings"
 	"time"
 
@@ -55,11 +55,41 @@ const containerXML = `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:co
 const readerCSS = `body{line-height:1.5;margin:0}h1,h2,h3{line-height:1.25}.meta{font-size:.9em;margin:.25em 0 1em;padding-bottom:.6em;border-bottom:1px solid #888}.meta p{margin:.15em 0}.notice{font-size:.85em;font-style:italic;margin:.5em 0 1em}blockquote{margin:.8em 0;padding-left:.8em;border-left:2px solid #666}pre,code{font-family:monospace;font-size:.9em;white-space:pre-wrap;word-break:break-word}table{border-collapse:collapse;width:100%;margin:.8em 0}th,td{border:1px solid #888;padding:.25em .4em;text-align:left}`
 
 func doc(title, body string) string {
-	return xmlHead + `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="und" lang="und"><head><title>` + title + `</title><style type="text/css">` + readerCSS + `</style></head><body>` + body + `</body></html>`
+	return xmlHead + `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="und" lang="und"><head><title>` + title + `</title><link rel="stylesheet" type="text/css" href="reader.css"/></head><body>` + body + `</body></html>`
 }
 
 type member struct{ name, data string }
 type section struct{ label, body string }
+
+const chapterTarget = 32 * 1024
+
+// A whole article can be one paragraph. Split plain prose at existing whitespace
+// so words, XML entities, and nested inline formatting stay intact.
+func splitPlainParagraph(block string) []string {
+	text, paragraph := strings.CutPrefix(block, "<p>")
+	text, closed := strings.CutSuffix(text, "</p>\n")
+	if !paragraph || !closed || strings.Contains(text, "<") {
+		return nil
+	}
+	const budget = chapterTarget - len("<p></p>\n")
+	var parts []string
+	for len(text) > budget {
+		at := strings.LastIndexAny(text[:budget], " \t\n")
+		if at < 0 {
+			next := strings.IndexAny(text[budget:], " \t\n")
+			if next < 0 {
+				break
+			}
+			at = budget + next
+		}
+		parts = append(parts, "<p>"+text[:at+1]+"</p>\n")
+		text = text[at+1:]
+	}
+	if len(parts) > 0 && text != "" {
+		parts = append(parts, "<p>"+text+"</p>\n")
+	}
+	return parts
+}
 
 func renderArticleSections(i item) ([]section, error) {
 	images := 0
@@ -71,18 +101,34 @@ func renderArticleSections(i item) ([]section, error) {
 	title := esc(i.title())
 	var chapter strings.Builder
 	var chunks []string
+	var block bytes.Buffer
+	// Goldmark flushes after each Render call. Reuse its buffer across blocks.
+	writer := bufio.NewWriter(&block)
 	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
-		if chapter.Len() >= 48*1024 {
+		block.Reset()
+		if err := md.Renderer().Render(writer, source, n); err != nil {
+			return nil, err
+		}
+		// Target 32 KiB of rendered UTF-8 without breaking a Markdown block.
+		if chapter.Len() > 0 && chapter.Len()+block.Len() > chapterTarget {
 			chunks = append(chunks, chapter.String())
 			chapter.Reset()
 		}
-		if err := md.Renderer().Render(&chapter, source, n); err != nil {
-			return nil, err
+		if block.Len() > chapterTarget {
+			if parts := splitPlainParagraph(block.String()); len(parts) > 0 {
+				chunks = append(chunks, parts[:len(parts)-1]...)
+				chapter.WriteString(parts[len(parts)-1])
+				continue
+			}
 		}
+		chapter.Write(block.Bytes())
 	}
 	chunks = append(chunks, chapter.String())
 
-	words := len(strings.Fields(cleaned))
+	words := 0
+	for range strings.FieldsSeq(cleaned) {
+		words++
+	}
 	minutes := (words + 115) / 230
 	if minutes < 1 {
 		minutes = 1
@@ -130,7 +176,8 @@ func packEPUB(id, title, author, sourceURL string, updated time.Time, sections [
 	}
 	uid := "urn:matter:" + esc(id)
 	var manifest, spine, nav, ncx strings.Builder
-	files := []member{{"META-INF/container.xml", xmlHead + containerXML}}
+	files := []member{{"mimetype", "application/epub+zip"}, {"META-INF/container.xml", xmlHead + containerXML}, {"EPUB/reader.css", readerCSS}}
+	manifest.WriteString(`<item id="css" href="reader.css" media-type="text/css"/>`)
 	for index, sec := range sections {
 		num := index + 1
 		name := fmt.Sprintf("part-%d.xhtml", num)
@@ -153,25 +200,24 @@ func packEPUB(id, title, author, sourceURL string, updated time.Time, sections [
 		member{"EPUB/toc.ncx", xmlHead + `<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="` + uid + `"/></head><docTitle><text>` + title + `</text></docTitle><navMap>` + ncx.String() + `</navMap></ncx>`})
 	var out bytes.Buffer
 	z := zip.NewWriter(&out)
-	// OCF requires mimetype first, stored, with neither a data descriptor nor extra fields.
-	const mime = "application/epub+zip"
-	w, err := z.CreateRaw(&zip.FileHeader{Name: "mimetype", Method: zip.Store, CRC32: crc32.ChecksumIEEE([]byte(mime)), CompressedSize64: uint64(len(mime)), UncompressedSize64: uint64(len(mime))})
-	if err != nil {
-		return nil, err
-	}
-	if _, err = io.WriteString(w, mime); err != nil {
-		return nil, err
-	}
+	// Populate the local headers up front. CrossPoint can read stored entries
+	// directly and OCF requires mimetype first with no data descriptor.
 	for _, f := range files {
-		w, err := z.Create(f.name)
+		data := []byte(f.data)
+		size := uint64(len(data))
+		w, err := z.CreateRaw(&zip.FileHeader{
+			Name: f.name, Method: zip.Store, CRC32: crc32.ChecksumIEEE(data),
+			CompressedSize64: size, UncompressedSize64: size,
+			CreatorVersion: 10, ReaderVersion: 10, ModifiedDate: 0x21, // ZIP 1.0, 1980-01-01
+		})
 		if err != nil {
 			return nil, err
 		}
-		if _, err = io.WriteString(w, f.data); err != nil {
+		if _, err = w.Write(data); err != nil {
 			return nil, err
 		}
 	}
-	if err = z.Close(); err != nil {
+	if err := z.Close(); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil

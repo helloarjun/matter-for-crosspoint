@@ -143,7 +143,9 @@ test("built Worker serves only authenticated read operations, browses native she
   assert.match(chapter,/A map/);
   assert.match(chapter,/1 image omitted for offline reading/);
   assert.match(chapter,/min read/);
-  assert.match(chapter,/<style type="text\/css">/);
+  assert.match(chapter,/href="reader\.css"/);
+  assert.ok(files["EPUB/reader.css"]);
+  assert.match(strFromU8(files["EPUB/package.opf"]), /href="reader\.css" media-type="text\/css"/);
   assert.match(strFromU8(files["EPUB/package.opf"]), /<dc:source>https:\/\/example\.org\/a<\/dc:source>/);
   assert.doesNotMatch(chapter,/<img|example\.com/);
   assert.ok(files["EPUB/part-2.xhtml"]);
@@ -172,7 +174,7 @@ test("shared fixture and device.json shelf contract match Go companion", async (
   const files = unzipSync(book);
   assert.match(strFromU8(files["EPUB/package.opf"]), new RegExp(`<dc:source>${fx.url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</dc:source>`));
   const part = strFromU8(files["EPUB/part-1.xhtml"]);
-  for (const want of ["2 images omitted for offline reading", "min read", '<style type="text/css">', "Ada Lovelace", "Paper Weekly"]) {
+  for (const want of ["2 images omitted for offline reading", "min read", 'href="reader.css"', "Ada Lovelace", "Paper Weekly"]) {
     assert.ok(part.includes(want), "missing " + want);
   }
   const dev = JSON.parse(readFileSync(new URL("../matter.crosspoint-plugin/device.json", import.meta.url), "utf8"));
@@ -188,5 +190,32 @@ test("shared fixture and device.json shelf contract match Go companion", async (
     }
   } finally {
     globalThis.fetch = orig;
+  }
+});
+
+test("UTF-8 digests skip an oversized first article and stop at the exact byte limit", async t => {
+  const { default: worker } = await import("./index.mjs");
+  const paragraphs = ("界".repeat(30) + "\n\n").repeat(2000);
+  const atLimit = paragraphs + " ".repeat(180 * 1024 - Buffer.byteLength(paragraphs));
+  const env = { MATTER_API_TOKEN: "mat_fixture", READER_KEY: key };
+  const call = path => worker.fetch(new Request("https://reader.example" + path, { headers: auth }), env);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    const id = url.pathname.split("/").pop();
+    calls.push(id);
+    if (id === "items") return Response.json({ results: ["itm_big", "itm_fit", "itm_unused"].map(id => ({ id })) });
+    return Response.json({ id, title: id, markdown: id === "itm_big" ? atLimit + "!" : atLimit });
+  });
+  const res = await call("/books/dig_queue_20261208");
+  assert.equal(res.status, 200);
+  const { path } = await res.json();
+  const book = unzipSync(new Uint8Array(await (await call(path)).arrayBuffer()));
+  assert.deepEqual(calls, ["items", "itm_big", "itm_fit"]);
+  assert.doesNotMatch(strFromU8(book["EPUB/nav.xhtml"]), /itm_big/);
+  for (const [name, part] of Object.entries(book)) {
+    if (name.startsWith("EPUB/part-")) {
+      // Allow room for the XHTML wrapper and article metadata.
+      assert.ok(part.length < 33 * 1024, name + " exceeds the chapter target");
+    }
   }
 });

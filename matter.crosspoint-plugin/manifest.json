@@ -10,6 +10,7 @@
     "plugin_api_min": 1,
     "requires": [
       "catalog.lists",
+      "catalog.encoded_item_fields",
       "catalog.server_paths",
       "catalog.list_index_mapping"
     ]

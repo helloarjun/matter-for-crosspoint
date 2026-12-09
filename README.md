@@ -74,7 +74,7 @@ To save reader battery:
 - Press **Back** all the way to **Home** after fetching. Stock CrossPoint keeps Wi-Fi active while the plugin picker is open.
 - Exit File Transfer as soon as pairing or Browser Sync finishes.
 
-EPUB files use uncompressed ZIP storage so the reader opens them quickly with less CPU work. Each file includes publication metadata, estimated reading time, source URL, and a notice when images were removed for offline reading. Reading progress, highlights, and read status stay on the reader.
+All three options create EPUBs with uncompressed ZIP entries so CrossPoint can read them directly from the SD card. This trades larger transfers for less work when opening a book. Long articles are divided into chapters targeting 32 KiB of UTF-8 text and markup. Formatted blocks such as tables stay together. Each EPUB includes article metadata, estimated reading time, and a notice when images were removed for offline reading. Reading progress, highlights, and read status stay on the reader.
 
 ---
 

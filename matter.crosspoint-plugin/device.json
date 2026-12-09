@@ -63,7 +63,7 @@
     }
   },
   "download": {
-    "url": "{cfg.server}/books/{id}",
+    "url": "{cfg.server}/books/{id_enc}",
     "url_path": "path",
     "headers": {
       "Authorization": "Bearer {token}"

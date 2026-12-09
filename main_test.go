@@ -39,6 +39,9 @@ func TestEPUB(t *testing.T) {
 	}
 	var chapters strings.Builder
 	for _, entry := range z.File {
+		if entry.Method != zip.Store {
+			t.Fatalf("%s requires decompression", entry.Name)
+		}
 		f, err := entry.Open()
 		if err != nil {
 			t.Fatal(err)
@@ -51,6 +54,12 @@ func TestEPUB(t *testing.T) {
 		if entry.Name == "mimetype" {
 			if string(data) != "application/epub+zip" {
 				t.Fatal("MIME type")
+			}
+			continue
+		}
+		if entry.Name == "EPUB/reader.css" {
+			if string(data) != readerCSS {
+				t.Fatal("missing reader styles")
 			}
 			continue
 		}
@@ -102,6 +111,29 @@ func call(t *testing.T, h http.Handler, method, route, key, span string) *httpte
 	h.ServeHTTP(w, req)
 	return w
 }
+
+func TestLongParagraphPreservesText(t *testing.T) {
+	prose := strings.TrimSpace(strings.Repeat("旅行 & café ☕ ", 16000))
+	parts, err := renderArticleSections(item{Markdown: prose})
+	if err != nil || len(parts) < 2 {
+		t.Fatalf("expected multiple chapters: %v", err)
+	}
+	var recovered strings.Builder
+	for _, part := range parts {
+		if len(part.body) > 33*1024 {
+			t.Fatal("oversized chapter")
+		}
+		p := strings.LastIndex(part.body, "<p>")
+		if p < 0 || !strings.HasSuffix(part.body, "</p>\n") {
+			t.Fatal("incomplete paragraph")
+		}
+		recovered.WriteString(part.body[p+3 : len(part.body)-len("</p>\n")])
+	}
+	if recovered.String() != esc(prose) {
+		t.Fatal("lost text while splitting paragraph")
+	}
+}
+
 func TestNativeReaderFlow(t *testing.T) {
 	var apiCalls, books atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -251,7 +283,7 @@ func TestPairingAndPayload(t *testing.T) {
 	if err := json.Unmarshal(blob, &native); err != nil {
 		t.Fatal(err)
 	}
-	if native.Browse.Size != pageSize || native.Download.URL != "{cfg.server}/books/{id}" || native.Download.Filename != "{id}.epub" {
+	if native.Browse.Size != pageSize || native.Download.URL != "{cfg.server}/books/{id_enc}" || native.Download.Filename != "{id}.epub" {
 		t.Fatal("native download contract")
 	}
 	for _, headers := range []map[string]string{native.Browse.Headers, native.Download.Headers} {
@@ -381,6 +413,32 @@ func TestDigestsAndTypeShelves(t *testing.T) {
 	}
 }
 
+func TestDigestSkipsMissingAndOversizedArticles(t *testing.T) {
+	// One more UTF-8 byte than the limit. The following article fits exactly.
+	atLimit := strings.Repeat("界", digestMaxMarkdown/3)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/items":
+			fmt.Fprint(w, `{"results":[{"id":"itm_gone"},{"id":"itm_large"},{"id":"itm_fits"},{"id":"itm_unused"}]}`)
+		case "/items/itm_gone":
+			w.WriteHeader(http.StatusNotFound)
+		case "/items/itm_large":
+			json.NewEncoder(w).Encode(item{ID: "itm_large", Title: "Too large", Markdown: atLimit + "!"})
+		case "/items/itm_fits":
+			json.NewEncoder(w).Encode(item{ID: "itm_fits", Title: "Fits exactly", Markdown: atLimit})
+		default:
+			t.Errorf("unexpected request after digest was full: %s", r.URL)
+		}
+	}))
+	defer up.Close()
+	api := newClient("fixture")
+	api.base = up.URL
+	book, err := api.digestEPUB(t.Context(), "dig_queue_20261208")
+	if err != nil || !bytes.Contains(book, []byte("Fits exactly")) || bytes.Contains(book, []byte("Too large")) {
+		t.Fatalf("incorrect digest selection: %v", err)
+	}
+}
+
 func TestSharedFixtureAndDeviceContract(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("tests", "fixtures", "sample-article.json"))
 	if err != nil {
@@ -419,7 +477,7 @@ func TestSharedFixtureAndDeviceContract(t *testing.T) {
 		t.Fatal("missing dc:source in shared fixture EPUB")
 	}
 	part := files["EPUB/part-1.xhtml"]
-	for _, want := range []string{"2 images omitted for offline reading", "min read", `<style type="text/css">`, "Ada Lovelace", "Paper Weekly"} {
+	for _, want := range []string{"2 images omitted for offline reading", "min read", `href="reader.css"`, "Ada Lovelace", "Paper Weekly"} {
 		if !strings.Contains(part, want) {
 			t.Fatalf("shared fixture EPUB missing %q", want)
 		}

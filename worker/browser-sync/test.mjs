@@ -126,9 +126,18 @@ test("mixed inline code and emphasis produce valid XML, dotted titles sync, only
 });
 
 test("the streaming upload accepts an EPUB over 256 KiB and continues with the next article", async () => {
-  const f = fixture([{ ...article, markdown: "word ".repeat(55000) }, second]);
+  const prose = "旅行 & café ☕ ".repeat(16000).trimEnd();
+  const f = fixture([{ ...article, markdown: prose }, second]);
   assert.deepEqual(await f.run(), { saved: 2, existing: 0, skipped: 0 });
-  assert.ok([...f.saved.values()][0].byteLength > 256 * 1024);
+  const epub = [...f.saved.values()][0];
+  assert.ok(epub.byteLength > 256 * 1024);
+  let recovered = "";
+  for (const [name, bytes] of Object.entries(unzipSync(epub))) {
+    if (!name.startsWith("EPUB/part-")) continue;
+    assert.ok(bytes.length < 33 * 1024);
+    recovered += strFromU8(bytes).match(/<p>([^<]+)<\/p>\n<\/body>/)[1].replaceAll("&amp;", "&");
+  }
+  assert.equal(recovered, prose);
 });
 
 test("an article above the browser memory limit is skipped and the next item is saved", async () => {
