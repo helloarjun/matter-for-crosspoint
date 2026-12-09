@@ -63,7 +63,8 @@ test("title filenames fit the X3 without splitting Unicode or losing the case-se
     ["会う & Café", "itm_x", "会う & Café - 35"],
     ["...", "itm_A", "Article - 1s"]
   ]) {
-    assert.equal(downloadStem(title, id), expected);
+    assert.equal(downloadStem(title, id), expected.replace(" - ", "~j2 - "));
+    assert.equal(resolveBookID(downloadStem(title, id)), id);
     assert.equal(resolveBookID(expected), id);
   }
   for (const id of ["itm_" + "_".repeat(64), "itm_" + "A".repeat(64)]) {
@@ -108,7 +109,7 @@ test("built Worker serves only authenticated read operations, browses native she
   }
   const digests = await (await call("/library/digests?offset=0&limit=9", {headers:{...auth, "X-Matter-Filenames":"title"}})).json();
   assert.equal(digests.items.length, 3);
-  assert.match(digests.items[0].id, /^Queue Digest [A-Z][a-z]{2} \d{1,2} - dig_queue_\d{8}$/);
+  assert.match(digests.items[0].id, /^Queue Digest [A-Z][a-z]{2} \d{1,2}~j2 - dig_queue_\d{8}$/);
   assert.deepEqual((await (await call("/library/digests?offset=8&limit=9")).json()).items, []);
   const digestBook = await (await call("/books/" + encodeURIComponent(digests.items[0].id))).json();
   assert.match(digestBook.path, /^\/epub\/dig_queue_\d{8}\/[a-f0-9]{64}\.epub$/);
@@ -125,7 +126,11 @@ test("built Worker serves only authenticated read operations, browses native she
     const first = native.items[0];
     assert.equal(first.id, downloadStem("Article","itm_0"));
     assert.notEqual(first.id.toLowerCase(), native.items[1].id.toLowerCase());
-    const resolved = await (await call("/books/" + encodeURIComponent(first.id))).json();
+    const nativeHeaders = {headers:{...auth,...headers}};
+    for (const stale of [first.id.replace("~j2", ""), first.id.replace("~j2", "~g2"), "itm_0"]) {
+      assert.equal((await call("/books/" + encodeURIComponent(stale), nativeHeaders)).status, 409);
+    }
+    const resolved = await (await call("/books/" + encodeURIComponent(first.id), nativeHeaders)).json();
     assert.match(resolved.path, /^\/epub\/itm_0\//);
   }
   const {path} = await (await call("/books/itm_0")).json();
@@ -169,7 +174,8 @@ test("shared fixture and device.json shelf contract match Go companion", async (
   const { makeEPUB } = await import("./epub.mjs");
   const { default: worker } = await import("./index.mjs");
   const fx = JSON.parse(readFileSync(new URL("../tests/fixtures/sample-article.json", import.meta.url), "utf8"));
-  assert.equal(downloadStem(fx.title, fx.id), fx.expected_stem);
+  assert.equal(downloadStem(fx.title, fx.id), fx.expected_stem.replace(" - ", "~j2 - "));
+  assert.equal(resolveBookID(fx.expected_stem), fx.id);
   const book = makeEPUB(fx);
   const files = unzipSync(book);
   assert.match(strFromU8(files["EPUB/package.opf"]), new RegExp(`<dc:source>${fx.url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</dc:source>`));

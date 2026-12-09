@@ -87,6 +87,7 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string][]tagShelf{"lists": shelves})
 		return
 	}
+	native := r.UserAgent() == "CrossPoint" || r.Header.Get("X-Matter-Filenames") == "title"
 	if shelf, found := strings.CutPrefix(r.URL.Path, "/library/"); found && (shelf == "queue" || shelf == "inbox" || shelf == "archive" || shelf == "starred" || shelf == "articles" || shelf == "newsletters" || shelf == "digests" || validTag.MatchString(shelf)) {
 		q := r.URL.Query()
 		offset, err := strconv.Atoi(q.Get("offset"))
@@ -94,10 +95,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unsupported page.", 400)
 			return
 		}
-		titleFilenames := r.UserAgent() == "CrossPoint" || r.Header.Get("X-Matter-Filenames") == "title"
 		if shelf == "digests" {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string][]row{"items": digestRows(offset, titleFilenames, time.Now())})
+			_ = json.NewEncoder(w).Encode(map[string][]row{"items": digestRows(offset, native, time.Now())})
 			return
 		}
 		rows, err := b.lib.list(r.Context(), shelf, offset)
@@ -106,7 +106,7 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Native 0.2 readers identify themselves this way. New manifests also opt in explicitly.
-		if titleFilenames {
+		if native {
 			for i := range rows {
 				rows[i].ID = downloadStem(rows[i].Title, rows[i].ID)
 			}
@@ -116,6 +116,10 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if key, found := strings.CutPrefix(r.URL.Path, "/books/"); found {
+		if native && !strings.Contains(key, layoutSeparator) {
+			http.Error(w, "Reopen the shelf to fetch this edition.", http.StatusConflict)
+			return
+		}
 		if dig := resolveDigestID(key); dig != "" {
 			body, err := b.lib.api.digestEPUB(r.Context(), dig)
 			if err != nil {

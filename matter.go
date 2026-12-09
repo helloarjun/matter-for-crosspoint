@@ -218,7 +218,7 @@ func digestRows(offset int, titleFilenames bool, now time.Time) []row {
 	for _, s := range specs {
 		id := "dig_" + s.kind + "_" + code
 		if titleFilenames {
-			id = s.stem + " - " + id
+			id = s.stem + layoutSeparator + id
 		}
 		rows = append(rows, row{ID: id, Title: s.title, Author: s.author})
 	}

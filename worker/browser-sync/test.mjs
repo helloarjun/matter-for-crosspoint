@@ -113,7 +113,7 @@ test("mixed inline code and emphasis produce valid XML, dotted titles sync, only
   const f = fixture([article, second], { folder: false });
   assert.deepEqual(await f.run(), { saved: 2, existing: 0, skipped: 0 });
   const [name, bytes] = [...f.saved][0];
-  assert.match(name, /^An article for X3 - /);
+  assert.match(name, /^An article for X3~j2 - /);
   const files = unzipSync(bytes);
   const chapter = strFromU8(files["EPUB/part-1.xhtml"]);
   for (const [name, body] of Object.entries(files)) {
@@ -151,6 +151,14 @@ test("failed uploads skip only the affected article and existing copies keep the
   assert.deepEqual(await f.run(), { saved: 1, existing: 1, skipped: 1 });
   assert.ok(f.messages[0][0].includes("Upload failed"));
   assert.ok(!f.urls.some(url => url.includes("/items/itm_old")));
+});
+
+test("existing title filenames from either companion layout keep their bookmarks", async () => {
+  for (const name of [sample.expected_stem, sample.expected_stem.replace(" - ", "~g2 - ")]) {
+    const f = fixture([sample], { existingFiles: [name + ".epub"] });
+    assert.deepEqual(await f.run(), { saved: 0, existing: 1, skipped: 0 });
+    assert.ok(!f.urls.some(url => url.endsWith("/upload") || url.includes("/items/" + sample.id)));
+  }
 });
 
 test("interrupted uploads are verified and only complete books become visible", async () => {

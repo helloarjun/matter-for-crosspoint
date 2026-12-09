@@ -21,7 +21,7 @@ func TestDownloadStem(t *testing.T) {
 		{"...", "itm_A", "Article - 1s"},
 	} {
 		got := downloadStem(sample.title, sample.id)
-		if got != sample.want || resolveBookID(got) != sample.id {
+		if got != strings.Replace(sample.want, " - ", "~g2 - ", 1) || resolveBookID(got) != sample.id || resolveBookID(sample.want) != sample.id {
 			t.Fatalf("%q returned %q", sample.title, got)
 		}
 	}
@@ -64,11 +64,19 @@ func TestNativeTitleFilenameFlow(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 		first, second := result.Items[0], result.Items[1]
-		if !strings.HasPrefix(first.ID, "One & Two - ") || strings.EqualFold(first.ID, second.ID) {
+		if !strings.HasPrefix(first.ID, "One & Two~g2 - ") || strings.EqualFold(first.ID, second.ID) {
 			t.Fatal(result)
 		}
-		if got := call(t, h, "GET", "/books/"+url.PathEscape(first.ID), "reader", ""); got.Code != 200 {
-			t.Fatal(got.Body.String())
+		// Model the firmware's destination from the catalog row. A stale
+		// catalog must never replace the file that owns an old bookmark.
+		for _, key := range []string{first.ID, strings.Replace(first.ID, "~g2", "", 1), strings.Replace(first.ID, "~g2", "~j2", 1), "itm_demo"} {
+			get := httptest.NewRequest("GET", "/books/"+url.PathEscape(key), nil)
+			get.Header = req.Header.Clone()
+			res := httptest.NewRecorder()
+			h.ServeHTTP(res, get)
+			if key == first.ID && res.Code != 200 || key != first.ID && res.Code != 409 {
+				t.Fatalf("%s: %d", key, res.Code)
+			}
 		}
 	}
 }

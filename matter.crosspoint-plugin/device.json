@@ -66,7 +66,8 @@
     "url": "{cfg.server}/books/{id_enc}",
     "url_path": "path",
     "headers": {
-      "Authorization": "Bearer {token}"
+      "Authorization": "Bearer {token}",
+      "X-Matter-Filenames": "title"
     },
     "dest_dir": "/Matter",
     "filename": "{id}.epub"

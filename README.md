@@ -76,6 +76,8 @@ To save reader battery:
 
 All three options create EPUBs with uncompressed ZIP entries so CrossPoint can read them directly from the SD card. This trades larger transfers for less work when opening a book. Long articles are divided into chapters targeting 32 KiB of UTF-8 text and markup. Formatted blocks such as tables stay together. Each EPUB includes article metadata, estimated reading time, and a notice when images were removed for offline reading. Reading progress, highlights, and read status stay on the reader.
 
+When an upgrade or a switch between the Worker and local companion changes the chapter layout, fetching an article on the reader saves a separate copy. Open the original copy to use its existing bookmarks. Browser Sync skips articles already on the reader.
+
 ---
 
 ## Privacy and security

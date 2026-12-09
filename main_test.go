@@ -452,7 +452,7 @@ func TestSharedFixtureAndDeviceContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	stem := downloadStem(fx.Title, fx.ID)
-	if fx.ExpectedStem != "" && stem != fx.ExpectedStem {
+	if stem != strings.Replace(fx.ExpectedStem, " - ", "~g2 - ", 1) || resolveBookID(fx.ExpectedStem) != fx.ID {
 		t.Fatalf("stem = %q, want %q", stem, fx.ExpectedStem)
 	}
 	book, err := makeEPUB(fx.item)

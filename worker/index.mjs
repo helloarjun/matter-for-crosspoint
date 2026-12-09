@@ -1,4 +1,4 @@
-import { downloadStem, resolveBookID } from "./filenames.mjs";
+import { downloadStem, layoutSeparator, resolveBookID } from "./filenames.mjs";
 import { makeDigestEPUB, makeEPUB } from "./epub.mjs";
 
 const itemID = /^itm_[A-Za-z0-9_-]{1,64}$/;
@@ -105,7 +105,7 @@ function digestList(offset, titleFilenames) {
   ];
   const items = specs.map(spec => {
     const id = `dig_${spec.kind}_${code}`;
-    return { id: titleFilenames ? `${spec.stem} - ${id}` : id, title: spec.title, author: spec.author };
+    return { id: titleFilenames ? spec.stem + layoutSeparator + id : id, title: spec.title, author: spec.author };
   });
   return json({ items });
 }
@@ -243,19 +243,20 @@ export default {
         return json({service: "matter-crosspoint", version: 1});
       }
       if (pathname === "/tags") return await tags(env);
+      const native = request.headers.get("User-Agent") === "CrossPoint" ||
+        request.headers.get("X-Matter-Filenames") === "title";
       const shelf = pathname.slice("/library/".length);
       if (pathname.startsWith("/library/") && (fixedShelves.has(shelf) || tagID.test(shelf))) {
         const raw = searchParams.get("offset");
         const offset = Number(raw);
         if (!/^\d{1,9}$/.test(raw ?? "") || offset % 8 || searchParams.get("limit") !== "9") throw new Problem(400, "Unsupported catalog page.");
-        const titleFilenames = request.headers.get("User-Agent") === "CrossPoint" ||
-          request.headers.get("X-Matter-Filenames") === "title";
-        return await list(env, shelf, offset, titleFilenames);
+        return await list(env, shelf, offset, native);
       }
       if (pathname.startsWith("/books/")) {
         let key;
         try { key = decodeURIComponent(pathname.slice("/books/".length)); }
         catch { throw new Problem(400, "Invalid article name."); }
+        if (native && !key.includes(layoutSeparator)) throw new Problem(409, "Reopen the shelf to fetch this edition.");
         const dig = resolveDigestID(key);
         if (dig) return json({path: (await digestEdition(env, dig)).path});
         const id = resolveBookID(key);
