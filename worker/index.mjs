@@ -95,18 +95,26 @@ function formatDigestDate(now = new Date()) {
   return { code: `${y}${m}${d}`, label: `${months[now.getUTCMonth()]} ${now.getUTCDate()}` };
 }
 
-function digestList(offset, titleFilenames) {
+async function digestList(env, offset, kind) {
   if (offset > 0) return json({ items: [] });
   const { code, label } = formatDigestDate();
   const specs = [
-    { kind: "queue", title: `Queue Digest · ${label}`, author: "Top 5 from Queue", stem: `Queue Digest ${label}` },
-    { kind: "starred", title: `Starred Digest · ${label}`, author: "Top 5 from Starred", stem: `Starred Digest ${label}` },
-    { kind: "newsletters", title: `Newsletters Digest · ${label}`, author: "Top 5 Newsletters", stem: `Newsletters Digest ${label}` }
+    { kind: "queue", title: `Queue Digest · ${label}`, author: "Top 5 from Queue" },
+    { kind: "starred", title: `Starred Digest · ${label}`, author: "Top 5 from Starred" },
+    { kind: "newsletters", title: `Newsletters Digest · ${label}`, author: "Top 5 Newsletters" }
   ];
-  const items = specs.map(spec => {
+  const items = [];
+  for (const spec of specs) {
+    if (kind && kind !== spec.kind) continue;
     const id = `dig_${spec.kind}_${code}`;
-    return { id: titleFilenames ? spec.stem + layoutSeparator + id : id, title: spec.title, author: spec.author };
-  });
+    try {
+      const { hash } = await digestEdition(env, id);
+      items.push({ id: id + "_" + hash, title: spec.title, author: spec.author });
+    } catch (err) {
+      if (err instanceof Problem && (err.status === 404 || (!kind && err.status === 413))) continue;
+      throw err;
+    }
+  }
   return json({ items });
 }
 
@@ -160,13 +168,13 @@ async function digestEdition(env, id) {
     throw new Problem(404, "No readable articles found for this digest.");
   }
   const body = makeDigestEPUB(id, `${titles[kind]} · ${label}`, collected);
-  const path = "/epub/" + id + "/" + await digest(body) + ".epub";
+  const hash = await digest(body);
+  const path = "/epub/" + id + "/" + hash + ".epub";
   remember(state(env).editions, path, body, 3);
-  return { body, path };
+  return { body, path, hash };
 }
 
 async function list(env, shelf, offset, titleFilenames) {
-  if (shelf === "digests") return digestList(offset, titleFilenames);
   const filters = {status: shelf, content_type: "article,newsletter", order: shelf === "inbox" ? "inbox_position" : "library_position", limit: 100};
   if (shelf === "starred") Object.assign(filters, {status: "all", is_favorite: true});
   if (shelf === "articles") Object.assign(filters, {status: "queue", content_type: "article"});
@@ -250,15 +258,24 @@ export default {
         const raw = searchParams.get("offset");
         const offset = Number(raw);
         if (!/^\d{1,9}$/.test(raw ?? "") || offset % 8 || searchParams.get("limit") !== "9") throw new Problem(400, "Unsupported catalog page.");
+        if (shelf === "digests") return await digestList(env, offset, searchParams.get("kind"));
         return await list(env, shelf, offset, native);
       }
       if (pathname.startsWith("/books/")) {
         let key;
         try { key = decodeURIComponent(pathname.slice("/books/".length)); }
         catch { throw new Problem(400, "Invalid article name."); }
+        const editionKey = /^(dig_(?:queue|starred|newsletters)_\d{8})_([a-f0-9]{64})$/.exec(key);
+        if (editionKey) {
+          // The download route validates the hash even after an isolate restart.
+          return json({path: "/epub/" + editionKey[1] + "/" + editionKey[2] + ".epub"});
+        }
         if (native && !key.includes(layoutSeparator)) throw new Problem(409, "Reopen the shelf to fetch this edition.");
         const dig = resolveDigestID(key);
-        if (dig) return json({path: (await digestEdition(env, dig)).path});
+        if (dig) {
+          if (native) throw new Problem(409, "Reopen the shelf to fetch this edition.");
+          return json({path: (await digestEdition(env, dig)).path});
+        }
         const id = resolveBookID(key);
         if (id) return json({path: (await edition(env, id)).path});
       }

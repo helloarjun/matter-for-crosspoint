@@ -94,9 +94,10 @@ function fixture(articles, { existingFiles = [], folder = true, failFirst = fals
     saved.set(part.name, bytes);
     return new Response("File uploaded successfully: " + part.name);
   };
-  return { saved, urls, messages, run: () => syncShelf({
+  const progress = [];
+  return { saved, urls, messages, progress, run: () => syncShelf({
     address: reader, shelf: "starred", count: 3, token, fetcher: get,
-    onItem: (...args) => messages.push(args)
+    onItem: (...args) => messages.push(args), onProgress: event => progress.push(event)
   }) };
 }
 
@@ -112,6 +113,8 @@ test("only canonical local addresses can receive EPUBs", () => {
 test("mixed inline code and emphasis produce valid XML, dotted titles sync, only EPUBs reach the reader", async () => {
   const f = fixture([article, second], { folder: false });
   assert.deepEqual(await f.run(), { saved: 2, existing: 0, skipped: 0 });
+  assert.deepEqual(f.progress, [article, second].flatMap((item, i) =>
+    ["Preparing", "Sending", "Verifying"].map(phase => ({ phase, title: item.title, position: i + 1, total: 2 }))));
   const [name, bytes] = [...f.saved][0];
   assert.match(name, /^An article for X3~j2 - /);
   const files = unzipSync(bytes);

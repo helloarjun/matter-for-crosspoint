@@ -96,8 +96,13 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if shelf == "digests" {
+			rows, err := b.digestRows(r.Context(), offset, q.Get("kind"), time.Now())
+			if err != nil {
+				b.report(w, err)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string][]row{"items": digestRows(offset, native, time.Now())})
+			_ = json.NewEncoder(w).Encode(map[string][]row{"items": rows})
 			return
 		}
 		rows, err := b.lib.list(r.Context(), shelf, offset)
@@ -116,11 +121,32 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if key, found := strings.CutPrefix(r.URL.Path, "/books/"); found {
+		if match := digestEditionID.FindStringSubmatch(key); match != nil {
+			path := "/epub/" + match[2] + ".epub"
+			if b.books.lookup(path) == nil {
+				body, err := b.lib.api.digestEPUB(r.Context(), match[1])
+				if err != nil {
+					b.report(w, err)
+					return
+				}
+				if b.books.store(body) != path {
+					http.Error(w, "The digest changed. Reopen its shelf.", http.StatusGone)
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"path": path})
+			return
+		}
 		if native && !strings.Contains(key, layoutSeparator) {
 			http.Error(w, "Reopen the shelf to fetch this edition.", http.StatusConflict)
 			return
 		}
 		if dig := resolveDigestID(key); dig != "" {
+			if native {
+				http.Error(w, "Reopen the shelf to fetch this edition.", http.StatusConflict)
+				return
+			}
 			body, err := b.lib.api.digestEPUB(r.Context(), dig)
 			if err != nil {
 				b.report(w, err)

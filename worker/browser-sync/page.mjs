@@ -23,6 +23,9 @@ field("sync").addEventListener("submit", async event => {
     status.textContent = "Syncing. Keep this tab and File Transfer open.";
     const { saved, existing, skipped } = await syncShelf({
       address, token, shelf: field("shelf").value, count: Number(field("count").value),
+      onProgress({ phase, title, position, total }) {
+        status.textContent = `${position} of ${total} · ${phase} “${title}”`;
+      },
       onItem(outcome, title) {
         const item = document.createElement("li");
         item.textContent = title + " — " + outcome;
@@ -30,8 +33,10 @@ field("sync").addEventListener("submit", async event => {
       }
     });
     const summary = saved + " saved, " + existing + " already on the reader, " + skipped + " skipped.";
-    status.textContent = (saved + existing + skipped ? summary : "This shelf is empty.") +
-      " Exit File Transfer to read offline.";
+    const result = saved + existing + skipped ? summary : "This shelf is empty.";
+    status.textContent = result + (saved || existing
+      ? " Exit File Transfer, then open Browse Files → Matter."
+      : " Exit File Transfer when you’re done.");
   } catch (error) {
     status.textContent = error instanceof TypeError || error instanceof SyntaxError || error instanceof DOMException
       ? "Sync stopped. Check your internet connection and the reader address, then reopen File Transfer and retry."

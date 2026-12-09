@@ -59,12 +59,13 @@ async function matterJSON(path, query, token, fetcher) {
 
 // A new /upload writes directly to its destination on X3 2.0.0. Publish only a
 // verified scratch file, so a power cut cannot create an apparently finished book.
-async function uploadBook(reader, directory, entries, filename, epub) {
+async function uploadBook(reader, directory, entries, filename, epub, progress) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", epub));
   const stage = "matter-sync-" + Array.from(digest, b => b.toString(16).padStart(2, "0")).join("") + ".tmp";
   const path = directory + "/" + stage;
   const before = entries.get(stage);
   async function verify() {
+    progress("Verifying");
     const result = await reader("/download?path=" + encodeURIComponent(path));
     if (!result.ok) throw new Skip("Could not verify the transfer. Sync again.");
     const stream = result.body.getReader();
@@ -95,6 +96,7 @@ async function uploadBook(reader, directory, entries, filename, epub) {
     const form = new FormData();
     form.append("file", new Blob([epub], { type: "application/epub+zip" }), stage);
     const url = "/upload?path=" + encodeURIComponent(directory);
+    progress("Sending");
     const reply = await reader(url, { method: "POST", body: form });
     if (!reply.ok) throw new Skip("Upload failed. Check free space on the reader and retry.");
     if (await verify() !== epub.length) throw new Skip("The transfer was incomplete. Sync again.");
@@ -104,7 +106,7 @@ async function uploadBook(reader, directory, entries, filename, epub) {
   if (!moved.ok) throw new Skip("Could not finish the transfer. Check the Matter folder and sync again.");
 }
 
-export async function syncShelf({ address, token, shelf, count, onItem = () => {}, fetcher = fetch }) {
+export async function syncShelf({ address, token, shelf, count, onItem = () => {}, onProgress = () => {}, fetcher = fetch }) {
   const origin = readerOrigin(address);
   if (!/^mat_\S+$/.test(token)) throw new Error("Enter the API token from your Matter settings.");
   if (!Object.hasOwn(shelves, shelf) || ![1, 3, 5, 10].includes(count)) throw new Error("Choose a shelf and article count.");
@@ -145,8 +147,10 @@ export async function syncShelf({ address, token, shelf, count, onItem = () => {
   const entries = new Map(contents.map(row => [row.name.toLowerCase(), row]));
   const existing = new Set(contents
     .filter(f => !f.isDirectory && /\.epub$/i.test(f.name)).map(f => resolveBookID(f.name.slice(0, -5))));
-  for (const row of list.results.slice(0, count)) {
+  const rows = list.results.slice(0, count);
+  for (const [index, row] of rows.entries()) {
     const title = row?.title || "Untitled article";
+    const progress = phase => onProgress({ phase, title, position: index + 1, total: rows.length });
     try {
       if (typeof row?.id !== "string" || !itemID.test(row.id) || row.processing_status === "processing") throw new Skip("Item is unavailable or still processing.");
       if (existing.has(row.id)) {
@@ -154,13 +158,14 @@ export async function syncShelf({ address, token, shelf, count, onItem = () => {
         onItem("Already on reader", title);
         continue;
       }
+      progress("Preparing");
       const article = await matterJSON("items/" + row.id, { include: "markdown" }, token, fetcher);
       if (article?.id !== row.id || typeof article.markdown !== "string" || !article.markdown.trim()) {
         throw new Skip("No readable text.");
       }
       const epub = makeEPUB(article);
       const filename = downloadStem(article.title?.trim() || article.site_name || "Untitled article", row.id) + ".epub";
-      await uploadBook(reader, directory, entries, filename, epub);
+      await uploadBook(reader, directory, entries, filename, epub, progress);
       existing.add(row.id);
       total.saved++;
       onItem("Saved", title);

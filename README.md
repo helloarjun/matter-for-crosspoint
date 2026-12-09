@@ -65,7 +65,7 @@ If the plugin is already installed on your reader, start File Transfer, open the
 Both on-reader hosts provide these shelves:
 
 - **Queue**, **Starred**, **Articles**, **Newsletters**, **Inbox**, and **Archive**.
-- **Digests:** Date-stamped multi-article EPUBs for Queue, Starred, and Newsletters (up to 5 articles or 180 KiB of Markdown per digest). One Fetch downloads a batch over a single short Wi-Fi burst.
+- **Queue Digest**, **Starred Digest**, and **Newsletters Digest** each prepare one dated EPUB with up to 5 articles and 180 KiB of Markdown. Choose **Fetch** to save it. If the digest changes later that day, the new edition gets its own file and your bookmarks stay with the original.
 - **Tags:** Up to 64 Matter tags appear as `Tag · name` shelves after the fixed lists.
 
 To save reader battery:

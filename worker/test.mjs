@@ -109,14 +109,18 @@ test("built Worker serves only authenticated read operations, browses native she
   }
   const digests = await (await call("/library/digests?offset=0&limit=9", {headers:{...auth, "X-Matter-Filenames":"title"}})).json();
   assert.equal(digests.items.length, 3);
-  assert.match(digests.items[0].id, /^Queue Digest [A-Z][a-z]{2} \d{1,2}~j2 - dig_queue_\d{8}$/);
+  assert.match(digests.items[0].id, /^dig_queue_\d{8}_[a-f0-9]{64}$/);
+  assert.ok(digests.items.every(row => row.id.length + 5 <= 100));
   assert.deepEqual((await (await call("/library/digests?offset=8&limit=9")).json()).items, []);
+  const requestsAfterListing = requests.length;
   const digestBook = await (await call("/books/" + encodeURIComponent(digests.items[0].id))).json();
   assert.match(digestBook.path, /^\/epub\/dig_queue_\d{8}\/[a-f0-9]{64}\.epub$/);
   const digestRes = await call(digestBook.path);
   const digestFiles = unzipSync(new Uint8Array(await digestRes.arrayBuffer()));
   assert.match(strFromU8(digestFiles["EPUB/nav.xhtml"]), /A &amp; B/);
   assert.match(strFromU8(digestFiles["EPUB/nav.xhtml"]), /Second Story/);
+  assert.equal(requests.length, requestsAfterListing);
+  assert.equal((await call("/books/Queue%20Digest~j2%20-%20dig_queue_20261208", {headers:{...auth, "User-Agent":"CrossPoint"}})).status, 409);
   const cold = runtime();
   const end = await (await cold("/library/starred?offset=96&limit=9")).json();
   assert.deepEqual(end.items.map(i=>i.id), Array.from({length:9},(_,i)=>"itm_" + (96+i)));
@@ -163,6 +167,12 @@ test("built Worker serves only authenticated read operations, browses native she
   assert.equal((await cold(path,{headers:{}})).status,401);
   revision++;
   assert.equal((await runtime()(path)).status,410);
+  const changed = await (await call("/library/digests?kind=queue&offset=0&limit=9")).json();
+  assert.equal(changed.items.length, 1);
+  assert.notEqual(changed.items[0].id, digests.items[0].id);
+  const unchanged = await (await call("/library/digests?kind=queue&offset=0&limit=9")).json();
+  assert.equal(unchanged.items[0].id, changed.items[0].id);
+  assert.equal((await runtime()(digestBook.path)).status, 410);
   throttle = true;
   const busy = await call("/pair");
   assert.equal(busy.status,429);

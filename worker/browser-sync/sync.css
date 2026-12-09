@@ -12,5 +12,5 @@ input, select { width: 100%; padding: .55rem; border: 1px solid GrayText; backgr
 button { margin-top: 1.25rem; background: #305444; color: white; border: 0; padding: .6rem 1.2rem; cursor: pointer; }
 button:disabled { opacity: .65; cursor: wait; }
 :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
-#status { font-weight: 600; }
+#status { font-weight: 600; overflow-wrap: anywhere; }
 #results { padding-left: 1.3rem; overflow-wrap: anywhere; }

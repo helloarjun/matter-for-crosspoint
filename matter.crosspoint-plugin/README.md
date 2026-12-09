@@ -10,7 +10,7 @@ Read saved Matter articles and newsletters on a CrossPoint e-reader. This indepe
 
 ## Reading
 
-Enable **Settings → Connectivity → Plugins**, then open **Home → Plugins → Matter**. Choose **Digests**, **Queue**, **Starred**, **Articles**, **Newsletters**, **Inbox**, **Archive**, or a tag. Select an article or digest and choose **Fetch**.
+Enable **Settings → Connectivity → Plugins**, then open **Home → Plugins → Matter**. Choose a shelf or tag, select an article, and choose **Fetch**. For several articles in one EPUB, open **Queue Digest**, **Starred Digest**, or **Newsletters Digest**.
 
 After fetching, press **Back** all the way to **Home**. Stock firmware keeps Wi-Fi active in the plugin picker. Exit File Transfer as soon as pairing or Browser Sync finishes. Read offline from your library or **Browse Files → Matter**. Progress and highlights stay on the reader.
 

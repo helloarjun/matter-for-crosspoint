@@ -292,7 +292,11 @@ func TestPairingAndPayload(t *testing.T) {
 		}
 	}
 	for _, l := range native.Browse.Lists {
-		if l.URL != "{cfg.server}/library/"+strings.ToLower(l.Title)+"?offset={offset}&limit={limit}" {
+		route := strings.ToLower(l.Title) + "?"
+		if kind, ok := strings.CutSuffix(strings.ToLower(l.Title), " digest"); ok {
+			route = "digests?kind=" + kind + "&"
+		}
+		if l.URL != "{cfg.server}/library/"+route+"offset={offset}&limit={limit}" {
 			t.Fatal(l.URL)
 		}
 	}
@@ -369,6 +373,7 @@ func TestTagIndexAndShelves(t *testing.T) {
 }
 
 func TestDigestsAndTypeShelves(t *testing.T) {
+	var revision, detailCalls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/items":
@@ -379,8 +384,10 @@ func TestDigestsAndTypeShelves(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"results":[{"id":"itm_a","title":"Ready"},{"id":"itm_b","title":"Busy","processing_status":"processing"}],"has_more":false}`)
 		case "/items/itm_a":
+			detailCalls.Add(1)
 			art := demoItem()
 			art.ID = "itm_a"
+			art.Markdown += strconv.Itoa(int(revision.Load()))
 			json.NewEncoder(w).Encode(art)
 		default:
 			t.Errorf("unexpected %s", r.URL)
@@ -410,6 +417,44 @@ func TestDigestsAndTypeShelves(t *testing.T) {
 	}
 	if dl := call(t, h, "GET", loc.Path, "reader", ""); dl.Code != 200 {
 		t.Fatalf("digest download: %d", dl.Code)
+	}
+	first := digests.Items[0].ID
+	stale := httptest.NewRequest("GET", "/books/Queue%20Digest~g2%20-%20dig_queue_20261208", nil)
+	stale.Header.Set("Authorization", "Bearer reader")
+	stale.Header.Set("User-Agent", "CrossPoint")
+	rejected := httptest.NewRecorder()
+	h.ServeHTTP(rejected, stale)
+	if rejected.Code != 409 {
+		t.Fatal("stale native catalog could overwrite its date-only digest")
+	}
+	for _, digest := range digests.Items {
+		if !digestEditionID.MatchString(digest.ID) || len(digest.ID+".epub") > 100 {
+			t.Fatalf("invalid edition filename %q", digest.ID)
+		}
+	}
+	queue := func() string {
+		t.Helper()
+		res := call(t, h, "GET", "/library/digests?kind=queue&offset=0&limit=9", "reader", "")
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &digests) != nil || len(digests.Items) != 1 {
+			t.Fatalf("queue digest: %s", res.Body.String())
+		}
+		return digests.Items[0].ID
+	}
+	if queue() != first || detailCalls.Load() != 4 {
+		t.Fatal("unchanged edition or selected-shelf request count")
+	}
+	revision.Add(1)
+	if queue() == first {
+		t.Fatal("changed text reused the previous digest's filename")
+	}
+	// A stale catalog can fetch its original bytes from cache. A cold host
+	// must refuse to substitute a newer book under that filename.
+	if res := call(t, h, "GET", "/books/"+first, "reader", ""); res.Body.String() != bookRes.Body.String() || detailCalls.Load() != 5 {
+		t.Fatal("warm fetch lost the original edition")
+	}
+	cold := newBridge("reader", api, io.Discard)
+	if res := call(t, cold, "GET", "/books/"+first, "reader", ""); res.Code != 410 {
+		t.Fatal("served changed digest under an old bookmark path")
 	}
 }
 

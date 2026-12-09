@@ -21,6 +21,7 @@ const pageSize = 8
 var validTag = regexp.MustCompile(`^tag_[A-Za-z0-9_-]{1,64}$`)
 var validID = regexp.MustCompile(`^itm_[A-Za-z0-9_-]{1,64}$`)
 var validDigest = regexp.MustCompile(`^dig_(queue|starred|newsletters)_(\d{8})$`)
+var digestEditionID = regexp.MustCompile(`^(dig_(?:queue|starred|newsletters)_\d{8})_([a-f0-9]{64})$`)
 
 const digestMaxItems = 5
 const digestMaxMarkdown = 180 * 1024
@@ -202,27 +203,38 @@ func (l *library) list(ctx context.Context, shelf string, offset int) ([]row, er
 	return append([]row{}, s.rows[offset:end]...), nil
 }
 
-func digestRows(offset int, titleFilenames bool, now time.Time) []row {
+func (b *bridge) digestRows(ctx context.Context, offset int, kind string, now time.Time) ([]row, error) {
 	if offset > 0 {
-		return []row{}
+		return []row{}, nil
 	}
 	u := now.UTC()
 	code := u.Format("20060102")
 	label := u.Format("Jan 2")
-	specs := []struct{ kind, title, author, stem string }{
-		{"queue", "Queue Digest · " + label, "Top 5 from Queue", "Queue Digest " + label},
-		{"starred", "Starred Digest · " + label, "Top 5 from Starred", "Starred Digest " + label},
-		{"newsletters", "Newsletters Digest · " + label, "Top 5 Newsletters", "Newsletters Digest " + label},
+	specs := []struct{ kind, title, author string }{
+		{"queue", "Queue Digest · " + label, "Top 5 from Queue"},
+		{"starred", "Starred Digest · " + label, "Top 5 from Starred"},
+		{"newsletters", "Newsletters Digest · " + label, "Top 5 Newsletters"},
 	}
 	rows := make([]row, 0, len(specs))
 	for _, s := range specs {
-		id := "dig_" + s.kind + "_" + code
-		if titleFilenames {
-			id = s.stem + layoutSeparator + id
+		if kind != "" && kind != s.kind {
+			continue
 		}
+		id := "dig_" + s.kind + "_" + code
+		body, err := b.lib.api.digestEPUB(ctx, id)
+		if err != nil {
+			var p *problem
+			if errors.As(err, &p) && (p.status == 404 || (kind == "" && p.status == 413)) {
+				continue
+			}
+			return nil, err
+		}
+		path := b.books.store(body)
+		hash := strings.TrimSuffix(strings.TrimPrefix(path, "/epub/"), ".epub")
+		id += "_" + hash
 		rows = append(rows, row{ID: id, Title: s.title, Author: s.author})
 	}
-	return rows
+	return rows, nil
 }
 
 func resolveDigestID(key string) string {
