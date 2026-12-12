@@ -33,7 +33,8 @@ class Skip(ValueError):
 
 
 def filename(title, item):
-    # Match downloadStem in both hosts, including the UTF-8 byte budget on FAT.
+    # Renaming preserves the original EPUB layout and its pre-upgrade filename
+    # suffix. The new renderers use distinct paths for their new chapter maps.
     value = 1
     for char in item[4:]:
         value = (value << 6) + DIGITS.index(char)

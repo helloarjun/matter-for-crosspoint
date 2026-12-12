@@ -32,8 +32,28 @@
         "url": "{cfg.server}/library/starred?offset={offset}&limit={limit}"
       },
       {
-        "title": "Digests",
-        "url": "{cfg.server}/library/digests?offset={offset}&limit={limit}"
+        "title": "Short reads",
+        "url": "{cfg.server}/library/short?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Medium reads",
+        "url": "{cfg.server}/library/medium?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Long reads",
+        "url": "{cfg.server}/library/long?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Queue Digest",
+        "url": "{cfg.server}/library/digests?kind=queue&offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Starred Digest",
+        "url": "{cfg.server}/library/digests?kind=starred&offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Newsletters Digest",
+        "url": "{cfg.server}/library/digests?kind=newsletters&offset={offset}&limit={limit}"
       },
       {
         "title": "Articles",
@@ -63,10 +83,11 @@
     }
   },
   "download": {
-    "url": "{cfg.server}/books/{id}",
+    "url": "{cfg.server}/books/{id_enc}",
     "url_path": "path",
     "headers": {
-      "Authorization": "Bearer {token}"
+      "Authorization": "Bearer {token}",
+      "X-Matter-Filenames": "title"
     },
     "dest_dir": "/Matter",
     "filename": "{id}.epub"

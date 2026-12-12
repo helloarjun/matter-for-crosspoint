@@ -1,10 +1,11 @@
-import { downloadStem, resolveBookID } from "./filenames.mjs";
-import { makeDigestEPUB, makeEPUB } from "./epub.mjs";
+import { downloadStem, layoutSeparator, resolveBookID } from "./filenames.mjs";
+import { makeDigestEPUB, makeEPUB, estimatedMinutes, readingShelf } from "./epub.mjs";
 
 const itemID = /^itm_[A-Za-z0-9_-]{1,64}$/;
 const tagID = /^tag_[A-Za-z0-9_-]{1,64}$/;
 const digestID = /^dig_(queue|starred|newsletters)_(\d{8})$/;
-const fixedShelves = new Set(["queue", "inbox", "archive", "starred", "articles", "newsletters", "digests"]);
+const lengthShelves = new Set(["short", "medium", "long"]);
+const fixedShelves = new Set([...lengthShelves, "queue", "inbox", "archive", "starred", "articles", "newsletters", "digests"]);
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const digestMaxItems = 5;
 const digestMaxMarkdown = 180 * 1024;
@@ -42,7 +43,7 @@ async function matter(env, path, query = {}) {
     throw new Problem(429, "Matter is busy. Try again later.", /^\d+$/.test(wait ?? "") ? {"Retry-After": wait} : {});
   }
   if (response.status === 404) throw new Problem(404, "This item is unavailable. Reopen the list.");
-  if (response.status === 401 || response.status === 403) throw new Problem(502, "Check the Worker’s Matter token and your Matter Pro access.");
+  if (response.status === 401 || response.status === 403) throw new Problem(path === "/me" ? 403 : 502, "Check the Worker’s Matter token and your Matter Pro access.");
   if (response.status !== 200 || !response.body) throw new Problem(502, "Could not reach Matter. Try again later.");
   const reader = response.body.getReader();
   const parts = [];
@@ -75,12 +76,15 @@ async function tags(env) {
   const page = await matter(env, "/tags", {limit: 64});
   if (!Array.isArray(page.results)) throw new Problem(502, "Reopen Matter to reload your tags.");
   const lists = [];
+  let size = '{"lists":[]}'.length;
   for (const tag of page.results.slice(0, 64)) {
     if (!tagID.test(tag.id) || !tag.name?.trim()) continue;
     const chars = Array.from("Tag · " + tag.name.trim());
     const title = chars.length > 60 ? chars.slice(0, 59).join("") + "…" : chars.join("");
-    lists.push({id: tag.id, title});
-    if (bytes.encode(JSON.stringify({lists})).byteLength > 16384) { lists.pop(); break; }
+    const entry = {id: tag.id, title};
+    size += bytes.encode(JSON.stringify(entry)).length + Number(lists.length > 0);
+    if (size > 16 * 1024) break;
+    lists.push(entry);
   }
   return json({lists});
 }
@@ -92,18 +96,26 @@ function formatDigestDate(now = new Date()) {
   return { code: `${y}${m}${d}`, label: `${months[now.getUTCMonth()]} ${now.getUTCDate()}` };
 }
 
-function digestList(offset, titleFilenames) {
+async function digestList(env, offset, kind) {
   if (offset > 0) return json({ items: [] });
   const { code, label } = formatDigestDate();
   const specs = [
-    { kind: "queue", title: `Queue Digest · ${label}`, author: "Top 5 from Queue", stem: `Queue Digest ${label}` },
-    { kind: "starred", title: `Starred Digest · ${label}`, author: "Top 5 from Starred", stem: `Starred Digest ${label}` },
-    { kind: "newsletters", title: `Newsletters Digest · ${label}`, author: "Top 5 Newsletters", stem: `Newsletters Digest ${label}` }
+    { kind: "queue", title: `Queue Digest · ${label}`, author: "Top 5 from Queue" },
+    { kind: "starred", title: `Starred Digest · ${label}`, author: "Top 5 from Starred" },
+    { kind: "newsletters", title: `Newsletters Digest · ${label}`, author: "Top 5 Newsletters" }
   ];
-  const items = specs.map(spec => {
+  const items = [];
+  for (const spec of specs) {
+    if (kind && kind !== spec.kind) continue;
     const id = `dig_${spec.kind}_${code}`;
-    return { id: titleFilenames ? `${spec.stem} - ${id}` : id, title: spec.title, author: spec.author };
-  });
+    try {
+      const { hash } = await digestEdition(env, id);
+      items.push({ id: id + "_" + hash, title: spec.title, author: spec.author });
+    } catch (err) {
+      if (err instanceof Problem && (err.status === 404 || (!kind && err.status === 413))) continue;
+      throw err;
+    }
+  }
   return json({ items });
 }
 
@@ -132,8 +144,9 @@ async function digestEdition(env, id) {
   const candidates = page.results.filter(i => itemID.test(i.id) && i.processing_status !== "processing");
   const collected = [];
   let totalMarkdown = 0;
+  let oversized = false;
   for (const row of candidates) {
-    if (collected.length >= digestMaxItems) break;
+    if (collected.length >= digestMaxItems || totalMarkdown === digestMaxMarkdown) break;
     let item;
     try {
       item = await matter(env, "/items/" + row.id, { include: "markdown" });
@@ -142,21 +155,29 @@ async function digestEdition(env, id) {
       throw err;
     }
     if (item.id !== row.id || !item.markdown?.trim()) continue;
-    const size = item.markdown.length;
-    if (collected.length > 0 && totalMarkdown + size > digestMaxMarkdown) break;
+    const size = bytes.encode(item.markdown).byteLength;
+    if (totalMarkdown + size > digestMaxMarkdown) {
+      if (collected.length) break;
+      oversized = true;
+      continue;
+    }
     collected.push(item);
     totalMarkdown += size;
   }
-  if (!collected.length) throw new Problem(404, "No readable articles found for this digest.");
+  if (!collected.length) {
+    if (oversized) throw new Problem(413, "These articles exceed the 180 KiB digest limit. Fetch them individually.");
+    throw new Problem(404, "No readable articles found for this digest.");
+  }
   const body = makeDigestEPUB(id, `${titles[kind]} · ${label}`, collected);
-  const path = "/epub/" + id + "/" + await digest(body) + ".epub";
+  const hash = await digest(body);
+  const path = "/epub/" + id + "/" + hash + ".epub";
   remember(state(env).editions, path, body, 3);
-  return { body, path };
+  return { body, path, hash };
 }
 
 async function list(env, shelf, offset, titleFilenames) {
-  if (shelf === "digests") return digestList(offset, titleFilenames);
   const filters = {status: shelf, content_type: "article,newsletter", order: shelf === "inbox" ? "inbox_position" : "library_position", limit: 100};
+  if (lengthShelves.has(shelf)) filters.status = "queue";
   if (shelf === "starred") Object.assign(filters, {status: "all", is_favorite: true});
   if (shelf === "articles") Object.assign(filters, {status: "queue", content_type: "article"});
   if (shelf === "newsletters") Object.assign(filters, {status: "queue", content_type: "newsletter"});
@@ -177,10 +198,13 @@ async function list(env, shelf, offset, titleFilenames) {
     if (!Array.isArray(data.results) || (data.has_more && (!data.next_cursor || data.next_cursor === page.cursor))) {
       throw new Problem(502, "Matter returned an incomplete list. Reopen it to retry.");
     }
-    const rows = data.results.filter(i => itemID.test(i.id)).map(i => {
+    const rows = data.results.filter(i => itemID.test(i.id) &&
+      (!lengthShelves.has(shelf) || readingShelf(i.word_count) === shelf)).map(i => {
       const baseTitle = i.title?.trim() || i.site_name || "Untitled article";
       const title = i.processing_status === "processing" ? "[Processing] " + baseTitle : baseTitle;
-      return { id: i.id, title, author: i.author?.name || i.site_name || "" };
+      const minutes = estimatedMinutes(i.word_count);
+      const author = [i.author?.name || i.site_name, minutes && minutes + " min"].filter(Boolean).join(" · ");
+      return { id: i.id, title, author };
     });
     const drop = Math.min(page.rows.length, Math.max(0, offset - page.start));
     page = {start: page.start + drop, rows: page.rows.slice(drop).concat(rows), cursor: data.next_cursor, more: data.has_more, time: Date.now()};
@@ -232,21 +256,31 @@ export default {
         return json({service: "matter-crosspoint", version: 1});
       }
       if (pathname === "/tags") return await tags(env);
+      const native = request.headers.get("User-Agent") === "CrossPoint" ||
+        request.headers.get("X-Matter-Filenames") === "title";
       const shelf = pathname.slice("/library/".length);
       if (pathname.startsWith("/library/") && (fixedShelves.has(shelf) || tagID.test(shelf))) {
         const raw = searchParams.get("offset");
         const offset = Number(raw);
         if (!/^\d{1,9}$/.test(raw ?? "") || offset % 8 || searchParams.get("limit") !== "9") throw new Problem(400, "Unsupported catalog page.");
-        const titleFilenames = request.headers.get("User-Agent") === "CrossPoint" ||
-          request.headers.get("X-Matter-Filenames") === "title";
-        return await list(env, shelf, offset, titleFilenames);
+        if (shelf === "digests") return await digestList(env, offset, searchParams.get("kind"));
+        return await list(env, shelf, offset, native);
       }
       if (pathname.startsWith("/books/")) {
         let key;
         try { key = decodeURIComponent(pathname.slice("/books/".length)); }
         catch { throw new Problem(400, "Invalid article name."); }
+        const editionKey = /^(dig_(?:queue|starred|newsletters)_\d{8})_([a-f0-9]{64})$/.exec(key);
+        if (editionKey) {
+          // The download route validates the hash even after an isolate restart.
+          return json({path: "/epub/" + editionKey[1] + "/" + editionKey[2] + ".epub"});
+        }
+        if (native && !key.includes(layoutSeparator)) throw new Problem(409, "Reopen the shelf to fetch this edition.");
         const dig = resolveDigestID(key);
-        if (dig) return json({path: (await digestEdition(env, dig)).path});
+        if (dig) {
+          if (native) throw new Problem(409, "Reopen the shelf to fetch this edition.");
+          return json({path: (await digestEdition(env, dig)).path});
+        }
         const id = resolveBookID(key);
         if (id) return json({path: (await edition(env, id)).path});
       }

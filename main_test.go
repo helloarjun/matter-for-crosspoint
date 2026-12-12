@@ -39,6 +39,9 @@ func TestEPUB(t *testing.T) {
 	}
 	var chapters strings.Builder
 	for _, entry := range z.File {
+		if entry.Method != zip.Store {
+			t.Fatalf("%s requires decompression", entry.Name)
+		}
 		f, err := entry.Open()
 		if err != nil {
 			t.Fatal(err)
@@ -51,6 +54,12 @@ func TestEPUB(t *testing.T) {
 		if entry.Name == "mimetype" {
 			if string(data) != "application/epub+zip" {
 				t.Fatal("MIME type")
+			}
+			continue
+		}
+		if entry.Name == "EPUB/reader.css" {
+			if string(data) != readerCSS {
+				t.Fatal("missing reader styles")
 			}
 			continue
 		}
@@ -102,6 +111,29 @@ func call(t *testing.T, h http.Handler, method, route, key, span string) *httpte
 	h.ServeHTTP(w, req)
 	return w
 }
+
+func TestLongParagraphPreservesText(t *testing.T) {
+	prose := strings.TrimSpace(strings.Repeat("旅行 & café ☕ ", 16000))
+	parts, err := renderArticleSections(item{Markdown: prose})
+	if err != nil || len(parts) < 2 {
+		t.Fatalf("expected multiple chapters: %v", err)
+	}
+	var recovered strings.Builder
+	for _, part := range parts {
+		if len(part.body) > 33*1024 {
+			t.Fatal("oversized chapter")
+		}
+		p := strings.LastIndex(part.body, "<p>")
+		if p < 0 || !strings.HasSuffix(part.body, "</p>\n") {
+			t.Fatal("incomplete paragraph")
+		}
+		recovered.WriteString(part.body[p+3 : len(part.body)-len("</p>\n")])
+	}
+	if recovered.String() != esc(prose) {
+		t.Fatal("lost text while splitting paragraph")
+	}
+}
+
 func TestNativeReaderFlow(t *testing.T) {
 	var apiCalls, books atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +257,7 @@ func TestPairingAndPayload(t *testing.T) {
 	if err != nil || json.Unmarshal(blob, &manifest) != nil {
 		t.Fatal("manifest")
 	}
-	if manifest.Name != "matter" || len(manifest.Files) != 4 {
+	if manifest.Name != "matter" || len(manifest.Files) != 5 {
 		t.Fatal(manifest)
 	}
 	for _, file := range manifest.Files {
@@ -251,7 +283,7 @@ func TestPairingAndPayload(t *testing.T) {
 	if err := json.Unmarshal(blob, &native); err != nil {
 		t.Fatal(err)
 	}
-	if native.Browse.Size != pageSize || native.Download.URL != "{cfg.server}/books/{id}" || native.Download.Filename != "{id}.epub" {
+	if native.Browse.Size != pageSize || native.Download.URL != "{cfg.server}/books/{id_enc}" || native.Download.Filename != "{id}.epub" {
 		t.Fatal("native download contract")
 	}
 	for _, headers := range []map[string]string{native.Browse.Headers, native.Download.Headers} {
@@ -260,7 +292,11 @@ func TestPairingAndPayload(t *testing.T) {
 		}
 	}
 	for _, l := range native.Browse.Lists {
-		if l.URL != "{cfg.server}/library/"+strings.ToLower(l.Title)+"?offset={offset}&limit={limit}" {
+		route := strings.TrimSuffix(strings.ToLower(l.Title), " reads") + "?"
+		if kind, ok := strings.CutSuffix(strings.ToLower(l.Title), " digest"); ok {
+			route = "digests?kind=" + kind + "&"
+		}
+		if l.URL != "{cfg.server}/library/"+route+"offset={offset}&limit={limit}" {
 			t.Fatal(l.URL)
 		}
 	}
@@ -337,6 +373,7 @@ func TestTagIndexAndShelves(t *testing.T) {
 }
 
 func TestDigestsAndTypeShelves(t *testing.T) {
+	var revision, detailCalls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/items":
@@ -347,8 +384,10 @@ func TestDigestsAndTypeShelves(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"results":[{"id":"itm_a","title":"Ready"},{"id":"itm_b","title":"Busy","processing_status":"processing"}],"has_more":false}`)
 		case "/items/itm_a":
+			detailCalls.Add(1)
 			art := demoItem()
 			art.ID = "itm_a"
+			art.Markdown += strconv.Itoa(int(revision.Load()))
 			json.NewEncoder(w).Encode(art)
 		default:
 			t.Errorf("unexpected %s", r.URL)
@@ -379,6 +418,70 @@ func TestDigestsAndTypeShelves(t *testing.T) {
 	if dl := call(t, h, "GET", loc.Path, "reader", ""); dl.Code != 200 {
 		t.Fatalf("digest download: %d", dl.Code)
 	}
+	first := digests.Items[0].ID
+	stale := httptest.NewRequest("GET", "/books/Queue%20Digest~g2%20-%20dig_queue_20261208", nil)
+	stale.Header.Set("Authorization", "Bearer reader")
+	stale.Header.Set("User-Agent", "CrossPoint")
+	rejected := httptest.NewRecorder()
+	h.ServeHTTP(rejected, stale)
+	if rejected.Code != 409 {
+		t.Fatal("stale native catalog could overwrite its date-only digest")
+	}
+	for _, digest := range digests.Items {
+		if !digestEditionID.MatchString(digest.ID) || len(digest.ID+".epub") > 100 {
+			t.Fatalf("invalid edition filename %q", digest.ID)
+		}
+	}
+	queue := func() string {
+		t.Helper()
+		res := call(t, h, "GET", "/library/digests?kind=queue&offset=0&limit=9", "reader", "")
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &digests) != nil || len(digests.Items) != 1 {
+			t.Fatalf("queue digest: %s", res.Body.String())
+		}
+		return digests.Items[0].ID
+	}
+	if queue() != first || detailCalls.Load() != 4 {
+		t.Fatal("unchanged edition or selected-shelf request count")
+	}
+	revision.Add(1)
+	if queue() == first {
+		t.Fatal("changed text reused the previous digest's filename")
+	}
+	// A stale catalog can fetch its original bytes from cache. A cold host
+	// must refuse to substitute a newer book under that filename.
+	if res := call(t, h, "GET", "/books/"+first, "reader", ""); res.Body.String() != bookRes.Body.String() || detailCalls.Load() != 5 {
+		t.Fatal("warm fetch lost the original edition")
+	}
+	cold := newBridge("reader", api, io.Discard)
+	if res := call(t, cold, "GET", "/books/"+first, "reader", ""); res.Code != 410 {
+		t.Fatal("served changed digest under an old bookmark path")
+	}
+}
+
+func TestDigestSkipsMissingAndOversizedArticles(t *testing.T) {
+	// One more UTF-8 byte than the limit. The following article fits exactly.
+	atLimit := strings.Repeat("界", digestMaxMarkdown/3)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/items":
+			fmt.Fprint(w, `{"results":[{"id":"itm_gone"},{"id":"itm_large"},{"id":"itm_fits"},{"id":"itm_unused"}]}`)
+		case "/items/itm_gone":
+			w.WriteHeader(http.StatusNotFound)
+		case "/items/itm_large":
+			json.NewEncoder(w).Encode(item{ID: "itm_large", Title: "Too large", Markdown: atLimit + "!"})
+		case "/items/itm_fits":
+			json.NewEncoder(w).Encode(item{ID: "itm_fits", Title: "Fits exactly", Markdown: atLimit})
+		default:
+			t.Errorf("unexpected request after digest was full: %s", r.URL)
+		}
+	}))
+	defer up.Close()
+	api := newClient("fixture")
+	api.base = up.URL
+	book, err := api.digestEPUB(t.Context(), "dig_queue_20261208")
+	if err != nil || !bytes.Contains(book, []byte("Fits exactly")) || bytes.Contains(book, []byte("Too large")) {
+		t.Fatalf("incorrect digest selection: %v", err)
+	}
 }
 
 func TestSharedFixtureAndDeviceContract(t *testing.T) {
@@ -394,7 +497,7 @@ func TestSharedFixtureAndDeviceContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	stem := downloadStem(fx.Title, fx.ID)
-	if fx.ExpectedStem != "" && stem != fx.ExpectedStem {
+	if stem != strings.Replace(fx.ExpectedStem, " - ", "~g2 - ", 1) || resolveBookID(fx.ExpectedStem) != fx.ID {
 		t.Fatalf("stem = %q, want %q", stem, fx.ExpectedStem)
 	}
 	book, err := makeEPUB(fx.item)
@@ -419,7 +522,7 @@ func TestSharedFixtureAndDeviceContract(t *testing.T) {
 		t.Fatal("missing dc:source in shared fixture EPUB")
 	}
 	part := files["EPUB/part-1.xhtml"]
-	for _, want := range []string{"2 images omitted for offline reading", "min read", `<style type="text/css">`, "Ada Lovelace", "Paper Weekly"} {
+	for _, want := range []string{"2 images omitted for offline reading", "min read", `href="reader.css"`, "Ada Lovelace", "Paper Weekly"} {
 		if !strings.Contains(part, want) {
 			t.Fatalf("shared fixture EPUB missing %q", want)
 		}
@@ -451,5 +554,29 @@ func TestSharedFixtureAndDeviceContract(t *testing.T) {
 		if res := call(t, h, "GET", path, "reader", ""); res.Code != 200 {
 			t.Fatalf("device.json shelf %s returned %d: %s", path, res.Code, res.Body.String())
 		}
+	}
+}
+
+func TestReadingTimeShelvesAndDigestContents(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("status") != "queue" {
+			t.Errorf("wrong shelf: %s", r.URL)
+		}
+		fmt.Fprint(w, `{"results":[{"id":"itm_s","word_count":1150},{"id":"itm_m","word_count":3450},{"id":"itm_l","word_count":3680},{"id":"itm_unknown"}]}`)
+	}))
+	defer up.Close()
+	api := newClient("fixture")
+	api.base = up.URL
+	h := newBridge("reader", api, io.Discard)
+	for _, tc := range []struct{ shelf, minutes string }{{"short", "5"}, {"medium", "15"}, {"long", "16"}} {
+		res := call(t, h, "GET", "/library/"+tc.shelf+"?offset=0&limit=9", "reader", "")
+		var body struct{ Items []row }
+		if json.Unmarshal(res.Body.Bytes(), &body) != nil || len(body.Items) != 1 || body.Items[0].Author != tc.minutes+" min" {
+			t.Fatalf("unexpected %s rows: %s", tc.shelf, res.Body)
+		}
+	}
+	book, err := makeDigestEPUB("dig_queue_20261212", "Queue Digest", []item{demoItem(), demoItem()})
+	if err != nil || !bytes.Contains(book, []byte("In this edition")) || !bytes.Contains(book, []byte("part-3.xhtml")) {
+		t.Fatal("missing digest contents", err)
 	}
 }

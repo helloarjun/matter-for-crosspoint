@@ -21,6 +21,7 @@ const pageSize = 8
 var validTag = regexp.MustCompile(`^tag_[A-Za-z0-9_-]{1,64}$`)
 var validID = regexp.MustCompile(`^itm_[A-Za-z0-9_-]{1,64}$`)
 var validDigest = regexp.MustCompile(`^dig_(queue|starred|newsletters)_(\d{8})$`)
+var digestEditionID = regexp.MustCompile(`^(dig_(?:queue|starred|newsletters)_\d{8})_([a-f0-9]{64})$`)
 
 const digestMaxItems = 5
 const digestMaxMarkdown = 180 * 1024
@@ -60,14 +61,20 @@ func (c *apiClient) get(ctx context.Context, path string, query url.Values, resu
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fail(502, "Could not reach Matter. Check the Mac’s internet connection and retry.")
+		return fail(502, "Could not reach Matter. Check your computer’s internet connection and retry.")
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case 200:
 	case 401:
+		if path == "/me" {
+			return fail(403, "Matter rejected the token. Enter your current token.")
+		}
 		return fail(502, "Matter declined the API token. Restart the companion and enter your current token.")
 	case 403:
+		if path == "/me" {
+			return fail(403, "Check your Matter Pro access and token.")
+		}
 		return fail(502, "Matter denied API access. Check your Pro subscription and token in Matter settings.")
 	case 404:
 		return fail(404, "This item is unavailable. Reopen your Matter list on the reader.")
@@ -101,8 +108,33 @@ type item struct {
 	Site       string `json:"site_name"`
 	URL        string `json:"url"`
 	Markdown   string `json:"markdown"`
+	Words      int    `json:"word_count"`
 	Processing string `json:"processing_status"`
 	Updated    string `json:"updated_at"`
+}
+
+func estimatedMinutes(words int) int {
+	if words <= 0 {
+		return 0
+	}
+	return max(1, (words+115)/230)
+}
+
+func readingShelf(minutes int) string {
+	switch {
+	case minutes <= 0:
+		return ""
+	case minutes <= 5:
+		return "short"
+	case minutes <= 15:
+		return "medium"
+	default:
+		return "long"
+	}
+}
+
+func isLengthShelf(shelf string) bool {
+	return shelf == "short" || shelf == "medium" || shelf == "long"
 }
 
 func (i item) title() string {
@@ -150,9 +182,15 @@ func (l *library) list(ctx context.Context, shelf string, offset int) ([]row, er
 	if shelf == "inbox" {
 		order = "inbox_position"
 	}
-	for len(s.rows)-offset < pageSize+1 && !s.done {
+	for calls := 0; len(s.rows)-offset < pageSize+1 && !s.done; calls++ {
+		if calls >= 45 && isLengthShelf(shelf) {
+			return nil, fail(409, "Choose a smaller shelf or tag to narrow this list.")
+		}
 		q := url.Values{"status": {shelf}, "content_type": {"article,newsletter"}, "order": {order}, "limit": {"25"}}
 		switch {
+		case isLengthShelf(shelf):
+			q.Set("status", "queue")
+			q.Set("limit", "100")
 		case shelf == "starred":
 			q.Set("status", "all")
 			q.Set("is_favorite", "true")
@@ -182,9 +220,19 @@ func (l *library) list(ctx context.Context, shelf string, offset int) ([]row, er
 		}
 		for _, i := range *page.Results {
 			if validID.MatchString(i.ID) && !s.known[i.ID] {
+				minutes := estimatedMinutes(i.Words)
+				if isLengthShelf(shelf) && readingShelf(minutes) != shelf {
+					continue
+				}
 				author := i.Author.Name
 				if author == "" {
 					author = i.Site
+				}
+				if minutes > 0 {
+					if author != "" {
+						author += " · "
+					}
+					author += fmt.Sprintf("%d min", minutes)
 				}
 				title := i.title()
 				if i.Processing == "processing" {
@@ -202,27 +250,38 @@ func (l *library) list(ctx context.Context, shelf string, offset int) ([]row, er
 	return append([]row{}, s.rows[offset:end]...), nil
 }
 
-func digestRows(offset int, titleFilenames bool, now time.Time) []row {
+func (b *bridge) digestRows(ctx context.Context, offset int, kind string, now time.Time) ([]row, error) {
 	if offset > 0 {
-		return []row{}
+		return []row{}, nil
 	}
 	u := now.UTC()
 	code := u.Format("20060102")
 	label := u.Format("Jan 2")
-	specs := []struct{ kind, title, author, stem string }{
-		{"queue", "Queue Digest · " + label, "Top 5 from Queue", "Queue Digest " + label},
-		{"starred", "Starred Digest · " + label, "Top 5 from Starred", "Starred Digest " + label},
-		{"newsletters", "Newsletters Digest · " + label, "Top 5 Newsletters", "Newsletters Digest " + label},
+	specs := []struct{ kind, title, author string }{
+		{"queue", "Queue Digest · " + label, "Top 5 from Queue"},
+		{"starred", "Starred Digest · " + label, "Top 5 from Starred"},
+		{"newsletters", "Newsletters Digest · " + label, "Top 5 Newsletters"},
 	}
 	rows := make([]row, 0, len(specs))
 	for _, s := range specs {
-		id := "dig_" + s.kind + "_" + code
-		if titleFilenames {
-			id = s.stem + " - " + id
+		if kind != "" && kind != s.kind {
+			continue
 		}
+		id := "dig_" + s.kind + "_" + code
+		body, err := b.lib.api.digestEPUB(ctx, id)
+		if err != nil {
+			var p *problem
+			if errors.As(err, &p) && (p.status == 404 || (kind == "" && p.status == 413)) {
+				continue
+			}
+			return nil, err
+		}
+		path := b.books.store(body)
+		hash := strings.TrimSuffix(strings.TrimPrefix(path, "/epub/"), ".epub")
+		id += "_" + hash
 		rows = append(rows, row{ID: id, Title: s.title, Author: s.author})
 	}
-	return rows
+	return rows, nil
 }
 
 func resolveDigestID(key string) string {
@@ -274,8 +333,9 @@ func (api *apiClient) digestEPUB(ctx context.Context, id string) ([]byte, error)
 	}
 	var collected []item
 	totalMarkdown := 0
+	oversized := false
 	for _, row := range *page.Results {
-		if len(collected) >= digestMaxItems {
+		if len(collected) >= digestMaxItems || totalMarkdown == digestMaxMarkdown {
 			break
 		}
 		if !validID.MatchString(row.ID) || row.Processing == "processing" {
@@ -283,18 +343,29 @@ func (api *apiClient) digestEPUB(ctx context.Context, id string) ([]byte, error)
 		}
 		var full item
 		if err := api.get(ctx, "/items/"+row.ID, url.Values{"include": {"markdown"}}, &full); err != nil {
+			var p *problem
+			if errors.As(err, &p) && p.status == 404 {
+				continue
+			}
 			return nil, err
 		}
 		if full.ID != row.ID || strings.TrimSpace(full.Markdown) == "" {
 			continue
 		}
-		if len(collected) > 0 && totalMarkdown+len(full.Markdown) > digestMaxMarkdown {
+		if totalMarkdown+len(full.Markdown) > digestMaxMarkdown {
+			if len(collected) == 0 {
+				oversized = true
+				continue
+			}
 			break
 		}
 		collected = append(collected, full)
 		totalMarkdown += len(full.Markdown)
 	}
 	if len(collected) == 0 {
+		if oversized {
+			return nil, fail(413, "These articles exceed the 180 KiB digest limit. Fetch them individually.")
+		}
 		return nil, fail(404, "No readable articles found for this digest.")
 	}
 	return makeDigestEPUB(id, titles[kind]+" · "+label, collected)
@@ -334,6 +405,8 @@ func (c *apiClient) tags(ctx context.Context) ([]tagShelf, error) {
 		return nil, fail(502, "Matter returned an incomplete tag list. Reopen the catalog.")
 	}
 	shelves := []tagShelf{}
+	// Include the encoder's trailing newline in the firmware's 16 KiB limit.
+	size := len(`{"lists":[]}`) + 1
 	for _, tag := range *page.Results {
 		if !validTag.MatchString(tag.ID) || strings.TrimSpace(tag.Name) == "" {
 			continue
@@ -343,12 +416,16 @@ func (c *apiClient) tags(ctx context.Context) ([]tagShelf, error) {
 		if len(runes) > 60 {
 			title = string(runes[:59]) + "…"
 		}
-		shelves = append(shelves, tagShelf{tag.ID, title})
-		data, _ := json.Marshal(shelves)
-		if len(data) > 16*1024-16 {
-			shelves = shelves[:len(shelves)-1]
+		entry := tagShelf{tag.ID, title}
+		data, _ := json.Marshal(entry)
+		size += len(data)
+		if len(shelves) > 0 {
+			size++ // comma
+		}
+		if size > 16*1024 {
 			break
 		}
+		shelves = append(shelves, entry)
 		if len(shelves) == 64 {
 			break
 		}

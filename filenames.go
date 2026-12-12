@@ -12,6 +12,10 @@ import (
 // The leading 1 preserves leading zero digits. Even a 64-character ID fits.
 const matterDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 const nameSeparator = " - "
+
+// CrossPoint keys bookmarks by filename and spine position. Tilde cannot occur
+// in a generated title. Keep the base36 suffix readable by older sync tools.
+const layoutSeparator = "~g2" + nameSeparator
 const maxStem = 100 - len(".epub")
 
 func downloadStem(title, id string) string {
@@ -28,7 +32,7 @@ func downloadStem(title, id string) string {
 		number.Lsh(number, 6)
 		number.Or(number, digit.SetInt64(int64(idx)))
 	}
-	suffix := nameSeparator + number.Text(36)
+	suffix := layoutSeparator + number.Text(36)
 	var label strings.Builder
 	space := false
 	for _, ch := range title {

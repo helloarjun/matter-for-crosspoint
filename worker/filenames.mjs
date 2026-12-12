@@ -2,6 +2,9 @@
 // A reversible lowercase code distinguishes case-sensitive Matter IDs on FAT.
 const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const separator = " - ";
+// Keep this renderer's chapter layout distinct on FAT. Older Browser Sync
+// versions still recognize the Matter key after the final separator.
+export const layoutSeparator = "~j2" + separator;
 const maxStem = 100 - ".epub".length;
 const utf8 = new TextEncoder();
 const allowed = /^[\p{L}\p{M}\p{N}'_(),&+!@“”‘’–—-]$/u;
@@ -14,7 +17,7 @@ export function downloadStem(title, id) {
     if (idx < 0) throw new Error("Invalid item ID");
     value = (value << 6n) | BigInt(idx);
   }
-  const suffix = separator + value.toString(36);
+  const suffix = layoutSeparator + value.toString(36);
   let label = "", used = 0, space = false;
   for (const ch of title) {
     if (!allowed.test(ch)) { space = label.length > 0; continue; }

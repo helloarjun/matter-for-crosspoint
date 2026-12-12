@@ -63,7 +63,8 @@ test("title filenames fit the X3 without splitting Unicode or losing the case-se
     ["会う & Café", "itm_x", "会う & Café - 35"],
     ["...", "itm_A", "Article - 1s"]
   ]) {
-    assert.equal(downloadStem(title, id), expected);
+    assert.equal(downloadStem(title, id), expected.replace(" - ", "~j2 - "));
+    assert.equal(resolveBookID(downloadStem(title, id)), id);
     assert.equal(resolveBookID(expected), id);
   }
   for (const id of ["itm_" + "_".repeat(64), "itm_" + "A".repeat(64)]) {
@@ -108,14 +109,18 @@ test("built Worker serves only authenticated read operations, browses native she
   }
   const digests = await (await call("/library/digests?offset=0&limit=9", {headers:{...auth, "X-Matter-Filenames":"title"}})).json();
   assert.equal(digests.items.length, 3);
-  assert.match(digests.items[0].id, /^Queue Digest [A-Z][a-z]{2} \d{1,2} - dig_queue_\d{8}$/);
+  assert.match(digests.items[0].id, /^dig_queue_\d{8}_[a-f0-9]{64}$/);
+  assert.ok(digests.items.every(row => row.id.length + 5 <= 100));
   assert.deepEqual((await (await call("/library/digests?offset=8&limit=9")).json()).items, []);
+  const requestsAfterListing = requests.length;
   const digestBook = await (await call("/books/" + encodeURIComponent(digests.items[0].id))).json();
   assert.match(digestBook.path, /^\/epub\/dig_queue_\d{8}\/[a-f0-9]{64}\.epub$/);
   const digestRes = await call(digestBook.path);
   const digestFiles = unzipSync(new Uint8Array(await digestRes.arrayBuffer()));
   assert.match(strFromU8(digestFiles["EPUB/nav.xhtml"]), /A &amp; B/);
   assert.match(strFromU8(digestFiles["EPUB/nav.xhtml"]), /Second Story/);
+  assert.equal(requests.length, requestsAfterListing);
+  assert.equal((await call("/books/Queue%20Digest~j2%20-%20dig_queue_20261208", {headers:{...auth, "User-Agent":"CrossPoint"}})).status, 409);
   const cold = runtime();
   const end = await (await cold("/library/starred?offset=96&limit=9")).json();
   assert.deepEqual(end.items.map(i=>i.id), Array.from({length:9},(_,i)=>"itm_" + (96+i)));
@@ -125,7 +130,11 @@ test("built Worker serves only authenticated read operations, browses native she
     const first = native.items[0];
     assert.equal(first.id, downloadStem("Article","itm_0"));
     assert.notEqual(first.id.toLowerCase(), native.items[1].id.toLowerCase());
-    const resolved = await (await call("/books/" + encodeURIComponent(first.id))).json();
+    const nativeHeaders = {headers:{...auth,...headers}};
+    for (const stale of [first.id.replace("~j2", ""), first.id.replace("~j2", "~g2"), "itm_0"]) {
+      assert.equal((await call("/books/" + encodeURIComponent(stale), nativeHeaders)).status, 409);
+    }
+    const resolved = await (await call("/books/" + encodeURIComponent(first.id), nativeHeaders)).json();
     assert.match(resolved.path, /^\/epub\/itm_0\//);
   }
   const {path} = await (await call("/books/itm_0")).json();
@@ -143,7 +152,9 @@ test("built Worker serves only authenticated read operations, browses native she
   assert.match(chapter,/A map/);
   assert.match(chapter,/1 image omitted for offline reading/);
   assert.match(chapter,/min read/);
-  assert.match(chapter,/<style type="text\/css">/);
+  assert.match(chapter,/href="reader\.css"/);
+  assert.ok(files["EPUB/reader.css"]);
+  assert.match(strFromU8(files["EPUB/package.opf"]), /href="reader\.css" media-type="text\/css"/);
   assert.match(strFromU8(files["EPUB/package.opf"]), /<dc:source>https:\/\/example\.org\/a<\/dc:source>/);
   assert.doesNotMatch(chapter,/<img|example\.com/);
   assert.ok(files["EPUB/part-2.xhtml"]);
@@ -156,6 +167,12 @@ test("built Worker serves only authenticated read operations, browses native she
   assert.equal((await cold(path,{headers:{}})).status,401);
   revision++;
   assert.equal((await runtime()(path)).status,410);
+  const changed = await (await call("/library/digests?kind=queue&offset=0&limit=9")).json();
+  assert.equal(changed.items.length, 1);
+  assert.notEqual(changed.items[0].id, digests.items[0].id);
+  const unchanged = await (await call("/library/digests?kind=queue&offset=0&limit=9")).json();
+  assert.equal(unchanged.items[0].id, changed.items[0].id);
+  assert.equal((await runtime()(digestBook.path)).status, 410);
   throttle = true;
   const busy = await call("/pair");
   assert.equal(busy.status,429);
@@ -167,12 +184,13 @@ test("shared fixture and device.json shelf contract match Go companion", async (
   const { makeEPUB } = await import("./epub.mjs");
   const { default: worker } = await import("./index.mjs");
   const fx = JSON.parse(readFileSync(new URL("../tests/fixtures/sample-article.json", import.meta.url), "utf8"));
-  assert.equal(downloadStem(fx.title, fx.id), fx.expected_stem);
+  assert.equal(downloadStem(fx.title, fx.id), fx.expected_stem.replace(" - ", "~j2 - "));
+  assert.equal(resolveBookID(fx.expected_stem), fx.id);
   const book = makeEPUB(fx);
   const files = unzipSync(book);
   assert.match(strFromU8(files["EPUB/package.opf"]), new RegExp(`<dc:source>${fx.url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</dc:source>`));
   const part = strFromU8(files["EPUB/part-1.xhtml"]);
-  for (const want of ["2 images omitted for offline reading", "min read", '<style type="text/css">', "Ada Lovelace", "Paper Weekly"]) {
+  for (const want of ["2 images omitted for offline reading", "min read", 'href="reader.css"', "Ada Lovelace", "Paper Weekly"]) {
     assert.ok(part.includes(want), "missing " + want);
   }
   const dev = JSON.parse(readFileSync(new URL("../matter.crosspoint-plugin/device.json", import.meta.url), "utf8"));
@@ -188,5 +206,32 @@ test("shared fixture and device.json shelf contract match Go companion", async (
     }
   } finally {
     globalThis.fetch = orig;
+  }
+});
+
+test("UTF-8 digests skip an oversized first article and stop at the exact byte limit", async t => {
+  const { default: worker } = await import("./index.mjs");
+  const paragraphs = ("界".repeat(30) + "\n\n").repeat(2000);
+  const atLimit = paragraphs + " ".repeat(180 * 1024 - Buffer.byteLength(paragraphs));
+  const env = { MATTER_API_TOKEN: "mat_fixture", READER_KEY: key };
+  const call = path => worker.fetch(new Request("https://reader.example" + path, { headers: auth }), env);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    const id = url.pathname.split("/").pop();
+    calls.push(id);
+    if (id === "items") return Response.json({ results: ["itm_big", "itm_fit", "itm_unused"].map(id => ({ id })) });
+    return Response.json({ id, title: id, markdown: id === "itm_big" ? atLimit + "!" : atLimit });
+  });
+  const res = await call("/books/dig_queue_20261208");
+  assert.equal(res.status, 200);
+  const { path } = await res.json();
+  const book = unzipSync(new Uint8Array(await (await call(path)).arrayBuffer()));
+  assert.deepEqual(calls, ["items", "itm_big", "itm_fit"]);
+  assert.doesNotMatch(strFromU8(book["EPUB/nav.xhtml"]), /itm_big/);
+  for (const [name, part] of Object.entries(book)) {
+    if (name.startsWith("EPUB/part-")) {
+      // Allow room for the XHTML wrapper and article metadata.
+      assert.ok(part.length < 33 * 1024, name + " exceeds the chapter target");
+    }
   }
 });

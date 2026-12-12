@@ -12,5 +12,14 @@ input, select { width: 100%; padding: .55rem; border: 1px solid GrayText; backgr
 button { margin-top: 1.25rem; background: #305444; color: white; border: 0; padding: .6rem 1.2rem; cursor: pointer; }
 button:disabled { opacity: .65; cursor: wait; }
 :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
-#status { font-weight: 600; }
+#status { font-weight: 600; overflow-wrap: anywhere; }
 #results { padding-left: 1.3rem; overflow-wrap: anywhere; }
+
+a { color: LinkText; }
+.choice { display: flex; gap: .65rem; align-items: baseline; margin: 1rem 0 .3rem; font-size: .96rem; font-weight: 500; }
+input[type="checkbox"] { width: 1.05rem; height: 1.05rem; margin: 0; flex: none; align-self: center; accent-color: #305444; }
+summary { cursor: pointer; margin-top: 1rem; }
+.story { padding: .8rem 0; margin: 0; border-bottom: 1px solid GrayText; overflow-wrap: anywhere; }
+.story small { margin-left: auto; flex: none; }
+#cancel { background: transparent; color: CanvasText; }
+@media (max-width: 410px) { .row { grid-template-columns: 1fr; } }

@@ -2,14 +2,23 @@ import MarkdownIt from "markdown-it";
 import { strToU8, zipSync } from "fflate";
 
 const markdown = new MarkdownIt({ html: false, xhtmlOut: true });
-// The reader only needs the visible text. Images, links and scripts stay offline.
+// Only explicitly embedded pictures may appear in an offline book.
 markdown.renderer.rules.link_open = markdown.renderer.rules.link_close = () => "";
 markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
+  const token = tokens[index];
+  const image = env?.pictures?.get(token.attrGet("src"));
+  if (image) {
+    const alt = escape(renderer.renderInlineAsText(token.children ?? [], options, env));
+    return '<img src="' + image.name + '" alt="' + alt + '" style="max-width:100%;height:auto"/>';
+  }
   if (env && typeof env.images === "number") env.images++;
   return markdown.utils.escapeHtml(renderer.renderInlineAsText(tokens[index].children ?? [], options, env));
 };
 
 const xml = '<?xml version="1.0" encoding="UTF-8"?>';
+const encoder = new TextEncoder();
+const chapterTarget = 32 * 1024;
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const style =
   "body{line-height:1.5;margin:0}" +
   "h1,h2,h3{line-height:1.25}" +
@@ -29,13 +38,59 @@ function escape(value) {
 }
 function document(title, body) {
   return xml + '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="und"><head><title>' +
-    title + '</title><style type="text/css">' + style + "</style></head><body>" + body + "</body></html>";
+    title + '</title><link rel="stylesheet" type="text/css" href="reader.css"/></head><body>' + body + "</body></html>";
 }
+export function estimatedMinutes(words) {
+  return Number.isFinite(words) && words > 0 ? Math.max(1, Math.round(words / 230)) : 0;
+}
+
+export function readingShelf(words) {
+  const minutes = estimatedMinutes(words);
+  if (!minutes) return "";
+  if (minutes <= 5) return "short";
+  return minutes <= 15 ? "medium" : "long";
+}
+
 function readingMinutes(text) {
-  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  let words = 0;
+  const word = /\S+/g;
+  while (word.test(text)) words++;
   return Math.max(1, Math.round(words / 230));
 }
-function renderArticleChapters(item) {
+// Break oversized plain paragraphs at existing ASCII whitespace. Those bytes
+// cannot bisect a UTF-8 character or an escaped XML entity.
+function splitPlainParagraph(block, encoded) {
+  if (!block.startsWith("<p>") || !block.endsWith("</p>\n") || block.indexOf("<", 3) !== block.length - 5) return [];
+  const parts = [];
+  const end = encoded.length - 5;
+  const budget = chapterTarget - 8;
+  const isSpace = b => b === 32 || b === 9 || b === 10;
+  let start = 3;
+  while (end - start > budget) {
+    let cut = start + budget - 1;
+    while (cut >= start && !isSpace(encoded[cut])) cut--;
+    if (cut < start) {
+      cut = start + budget;
+      while (cut < end && !isSpace(encoded[cut])) cut++;
+      if (cut === end) break;
+    }
+    parts.push("<p>" + decoder.decode(encoded.subarray(start, cut + 1)) + "</p>\n");
+    start = cut + 1;
+  }
+  if (parts.length && start < end) parts.push("<p>" + decoder.decode(encoded.subarray(start, end)) + "</p>\n");
+  return parts;
+}
+export function articleImageURLs(markdownText) {
+  const urls = new Set();
+  for (const token of markdown.parse(clean(markdownText), {})) {
+    for (const child of token.children || []) {
+      if (child.type === "image") urls.add(child.attrGet("src"));
+    }
+  }
+  return [...urls];
+}
+
+function renderArticleChapters(item, pictures) {
   const title = escape(item.title?.trim() || item.site_name || "Untitled article");
   const author = escape(item.author?.name);
   const site = escape(item.site_name);
@@ -48,18 +103,33 @@ function renderArticleChapters(item) {
 
   // Split only between top-level blocks so a list or a table remains valid XHTML.
   const tokens = markdown.parse(source, {});
-  const env = { images: 0 };
+  const env = { images: 0, pictures };
   const chunks = [];
   let start = 0;
   let body = "";
+  let bodyBytes = 0;
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i].level !== 0 || tokens[i].nesting === 1) continue;
-    body += markdown.renderer.render(tokens.slice(start, i + 1), markdown.options, env);
+    const block = markdown.renderer.render(tokens.slice(start, i + 1), markdown.options, env);
     start = i + 1;
-    if (body.length >= 32000 && start < tokens.length) {
+    const encoded = encoder.encode(block);
+    const size = encoded.length;
+    if (body && bodyBytes + size > chapterTarget) {
       chunks.push(body);
       body = "";
+      bodyBytes = 0;
     }
+    if (size > chapterTarget) {
+      const parts = splitPlainParagraph(block, encoded);
+      if (parts.length) {
+        body = parts.pop();
+        chunks.push(...parts);
+        bodyBytes = encoder.encode(body).length;
+        continue;
+      }
+    }
+    body += block;
+    bodyBytes += size;
   }
   chunks.push(body);
 
@@ -76,14 +146,19 @@ function renderArticleChapters(item) {
     body: chunk
   }));
 }
-function packEPUB({ id, title, author, url, modified, sections }) {
+function packEPUB({ id, title, author, url, modified, sections, pictures }) {
   const uid = "urn:matter:" + escape(id);
   const date = Number.isFinite(modified.getTime()) ? modified.toISOString().slice(0, 19) + "Z" : "2000-01-01T00:00:00Z";
   const files = { mimetype: [strToU8("application/epub+zip"), { level: 0 }] };
   const add = (name, value) => { files[name] = strToU8(value); };
   add("META-INF/container.xml", xml + '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
 
-  let manifest = "", spine = "", nav = "", ncx = "";
+  add("EPUB/reader.css", style);
+  let manifest = '<item id="css" href="reader.css" media-type="text/css"/>', spine = "", nav = "", ncx = "";
+  for (const { name, data } of pictures?.values() || []) {
+    files["EPUB/" + name] = data;
+    manifest += '<item id="' + name + '" href="' + name + '" media-type="image/jpeg"/>';
+  }
   sections.forEach((section, index) => {
     const n = index + 1, name = "part-" + n + ".xhtml";
     add("EPUB/" + name, document(section.label, section.body));
@@ -106,7 +181,7 @@ function packEPUB({ id, title, author, url, modified, sections }) {
   return zipSync(files, { level: 0, mtime: new Date(2000, 0, 1) });
 }
 
-export function makeEPUB(item) {
+export function makeEPUB(item, pictures) {
   const title = escape(item.title?.trim() || item.site_name || "Untitled article");
   const author = escape(item.author?.name);
   return packEPUB({
@@ -115,18 +190,23 @@ export function makeEPUB(item) {
     author,
     url: item.url,
     modified: new Date(item.updated_at),
-    sections: renderArticleChapters(item)
+    sections: renderArticleChapters(item, pictures), pictures
   });
 }
 
 export function makeDigestEPUB(id, title, items) {
-  const sections = [];
+  const sections = [{ label: "Contents", body: "" }];
+  const links = [];
   let latest = new Date(0);
   for (const item of items) {
+    const headline = escape(item.title?.trim() || item.site_name || "Untitled article");
+    const minutes = readingMinutes(item.markdown);
+    links.push('<li><a href="part-' + (sections.length + 1) + '.xhtml">' + headline + '</a> · ' + minutes + ' min</li>');
     sections.push(...renderArticleChapters(item));
     const ts = new Date(item.updated_at);
     if (Number.isFinite(ts.getTime()) && ts > latest) latest = ts;
   }
+  sections[0].body = "<h1>" + escape(title) + "</h1><h2>In this edition</h2><ol>" + links.join("") + "</ol>";
   return packEPUB({
     id,
     title: escape(title),

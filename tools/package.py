@@ -43,7 +43,8 @@ def main():
     files = [("matter/" + name, (PAYLOAD / name).read_bytes(), False) for name in MANIFEST["files"]]
     archives = [write_zip("plugin", files)]
     notices = [(name, (ROOT / name).read_bytes(), False)
-               for name in ("README.md", "LICENSE", "docs/brand/matter-for-crosspoint.webp")]
+               for name in ("README.md", "LICENSE", "docs/brand/matter-for-crosspoint.webp",
+                            "docs/setup/browser-sync.png", "docs/setup/choose-articles.png")]
     worker = ROOT / "worker"
     build = worker / ".cloudflare" / "output" / "v1"
     if not (build / "workers/default/bundle/index.js").is_file():

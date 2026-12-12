@@ -39,7 +39,7 @@ function fixture({ status = 200, writeFails = false, existingServer = null } = {
     return existingServer ? { ok: true, async json() { return { server: existingServer }; } } : { ok: false };
   };
   const CrossPoint = {registerPlugin(render) { render({append() {}}, api); }};
-  vm.runInNewContext(source, { document, CrossPoint, btoa, fetch: fetchFn, encodeURIComponent });
+  vm.runInNewContext(source, { document, CrossPoint, confirm: () => true, btoa, fetch: fetchFn, encodeURIComponent });
   return {
     elements, byTag, writes, requests, fetched,
     submit(code) {
@@ -103,5 +103,26 @@ test("a hosted pairing uses the public Worker origin and keeps the Matter token 
   ]);
   for (const url of [server + ".example.org", server + ":8484", server + "/subpath", "https://example.org@" + server.slice(8)]) {
     const invalid = fixture(); await invalid.submit(url + "#" + key); assert.equal(invalid.requests.length, 0);
+  }
+});
+
+test("disconnect clears the key and the paired address without reading credentials", async () => {
+  const f = fixture({existingServer: address});
+  await new Promise(resolve => setImmediate(resolve));
+  const disconnect = f.byTag.get("button")[0];
+  assert.equal(disconnect.hidden, false);
+  await disconnect.click();
+  assert.deepEqual(f.writes, [["/plugins/matter/config.json", {}], ["/plugins/matter/server.json", {}]]);
+  assert.equal(disconnect.hidden, true);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.fetched.length, 1);
+});
+
+test("distinguish an invalid host token from a disconnected host", async () => {
+  for (const [status, expected] of [[403, /token/], [502, /internet/], [429, /minute/]]) {
+    const f = fixture({status});
+    await f.submit(address + "#" + key);
+    assert.match(f.elements.get("p").textContent, expected);
+    assert.equal(f.writes.length, 0);
   }
 });
