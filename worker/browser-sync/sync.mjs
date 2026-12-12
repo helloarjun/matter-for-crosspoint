@@ -148,7 +148,9 @@ async function candidates(first, nextPage, shelf, existing, count, unread, previ
 function matchesBook(bytes, id) {
   try {
     const files = unzipSync(new Uint8Array(bytes), {
-      filter: entry => entry.name === "EPUB/package.opf" && entry.compression === 0 && entry.originalSize <= 128 * 1024
+      // The original companion used DEFLATE (8). New books use stored entries (0).
+      filter: entry => entry.name === "EPUB/package.opf" &&
+        (entry.compression === 0 || entry.compression === 8) && entry.originalSize <= 128 * 1024
     });
     const opf = files["EPUB/package.opf"];
     return opf && strFromU8(opf).includes('<dc:identifier id="uid">urn:matter:' + id + '</dc:identifier>');

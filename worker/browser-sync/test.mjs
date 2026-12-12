@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, unzipSync, zipSync } from "fflate";
 import { makeEPUB, makeDigestEPUB, readingShelf } from "../epub.mjs";
 import { loadPictures } from "./images.mjs";
 import { readerOrigin, syncShelf } from "./sync.mjs";
@@ -244,7 +244,9 @@ test("cancelling the preview performs no reader writes", async () => {
 });
 
 test("cleanup moves only confirmed archived books with matching embedded IDs", async () => {
+  const compressed = zipSync(unzipSync(makeEPUB(second)), {level:6});
   const contents = new Map([
+    [second.id + ".epub", compressed],
     [article.id + ".epub", makeEPUB(article)],
     ["itm_wrong.epub", makeEPUB(article)],
     ["itm_active.epub", makeEPUB({...article, id:"itm_active"})],
@@ -274,7 +276,9 @@ test("cleanup moves only confirmed archived books with matching embedded IDs", a
     }
   };
   await syncShelf({address:reader, token, count:1, shelf:"queue", fetcher, cleanup:true});
-  assert.deepEqual(moves, [{path:"/Matter/" + article.id + ".epub", dest:"/Matter/Archived"}]);
+  assert.deepEqual(moves, [second, article].map(book => ({
+    path:"/Matter/" + book.id + ".epub", dest:"/Matter/Archived"
+  })));
 });
 
 test("optional pictures are local EPUB resources and requests omit credentials", async () => {
