@@ -61,14 +61,20 @@ func (c *apiClient) get(ctx context.Context, path string, query url.Values, resu
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fail(502, "Could not reach Matter. Check the Mac’s internet connection and retry.")
+		return fail(502, "Could not reach Matter. Check your computer’s internet connection and retry.")
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case 200:
 	case 401:
+		if path == "/me" {
+			return fail(403, "Matter rejected the token. Enter your current token.")
+		}
 		return fail(502, "Matter declined the API token. Restart the companion and enter your current token.")
 	case 403:
+		if path == "/me" {
+			return fail(403, "Check your Matter Pro access and token.")
+		}
 		return fail(502, "Matter denied API access. Check your Pro subscription and token in Matter settings.")
 	case 404:
 		return fail(404, "This item is unavailable. Reopen your Matter list on the reader.")
@@ -102,8 +108,33 @@ type item struct {
 	Site       string `json:"site_name"`
 	URL        string `json:"url"`
 	Markdown   string `json:"markdown"`
+	Words      int    `json:"word_count"`
 	Processing string `json:"processing_status"`
 	Updated    string `json:"updated_at"`
+}
+
+func estimatedMinutes(words int) int {
+	if words <= 0 {
+		return 0
+	}
+	return max(1, (words+115)/230)
+}
+
+func readingShelf(minutes int) string {
+	switch {
+	case minutes <= 0:
+		return ""
+	case minutes <= 5:
+		return "short"
+	case minutes <= 15:
+		return "medium"
+	default:
+		return "long"
+	}
+}
+
+func isLengthShelf(shelf string) bool {
+	return shelf == "short" || shelf == "medium" || shelf == "long"
 }
 
 func (i item) title() string {
@@ -151,9 +182,15 @@ func (l *library) list(ctx context.Context, shelf string, offset int) ([]row, er
 	if shelf == "inbox" {
 		order = "inbox_position"
 	}
-	for len(s.rows)-offset < pageSize+1 && !s.done {
+	for calls := 0; len(s.rows)-offset < pageSize+1 && !s.done; calls++ {
+		if calls >= 45 && isLengthShelf(shelf) {
+			return nil, fail(409, "Choose a smaller shelf or tag to narrow this list.")
+		}
 		q := url.Values{"status": {shelf}, "content_type": {"article,newsletter"}, "order": {order}, "limit": {"25"}}
 		switch {
+		case isLengthShelf(shelf):
+			q.Set("status", "queue")
+			q.Set("limit", "100")
 		case shelf == "starred":
 			q.Set("status", "all")
 			q.Set("is_favorite", "true")
@@ -183,9 +220,19 @@ func (l *library) list(ctx context.Context, shelf string, offset int) ([]row, er
 		}
 		for _, i := range *page.Results {
 			if validID.MatchString(i.ID) && !s.known[i.ID] {
+				minutes := estimatedMinutes(i.Words)
+				if isLengthShelf(shelf) && readingShelf(minutes) != shelf {
+					continue
+				}
 				author := i.Author.Name
 				if author == "" {
 					author = i.Site
+				}
+				if minutes > 0 {
+					if author != "" {
+						author += " · "
+					}
+					author += fmt.Sprintf("%d min", minutes)
 				}
 				title := i.title()
 				if i.Processing == "processing" {

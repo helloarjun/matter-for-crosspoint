@@ -205,29 +205,42 @@ def upload_plugin_files(host, source_dir, names):
     caps = device.get("pluginCapabilities", "").split(",")
     if device.get("firmwareFamily") != "crosspoint" or not set(manifest["compatibility"]["requires"]).issubset(caps):
         raise ValueError("The device is missing a required CrossPoint catalog feature. Check its firmware.")
-    for parent, name in (("/", "plugins"), ("/plugins", "matter")):
-        entries = json.loads(request("/api/files?" + urlencode({"path": parent})))
-        found = next((f for f in entries if f["name"].lower() == name), None)
-        if found and not found["isDirectory"]:
-            raise ValueError("A file is in the way of the plugin folder. Open the reader’s file manager.")
-        if not found:
-            request("/mkdir", urlencode({"path": parent, "name": name}).encode())
+    # Hidden roots can be missing from /api/files. Ask the firmware which
+    # installation it actually loads, then allow only its three known roots.
+    plugins = json.loads(request("/api/plugins"))
+    if not isinstance(plugins, list):
+        raise ValueError("Could not check installed plugins. Reopen File Transfer.")
+    installed = next((entry for entry in plugins if entry.get("name", "").lower() == "matter"), None)
+    directory = "/plugins/matter"
+    if installed is not None:
+        directory = installed.get("dir", "")
+        if directory.lower() not in ("/.crosspoint/plugins/matter", "/plugins/matter", "/.plugins/matter"):
+            raise ValueError("Unexpected Matter folder. Check the installation on the SD card.")
+    else:
+        for parent, name in (("/", "plugins"), ("/plugins", "matter")):
+            entries = json.loads(request("/api/files?" + urlencode({"path": parent})))
+            found = next((f for f in entries if f["name"].lower() == name), None)
+            if found and not found["isDirectory"]:
+                raise ValueError("A file is in the way of the plugin folder. Open the reader’s file manager.")
+            if not found:
+                request("/mkdir", urlencode({"path": parent, "name": name}).encode())
     # CrossPoint stages overwrite uploads. Switch pairing only after the payload is present.
     for name in names:
         boundary = "matter-" + secrets.token_hex(16)
         header = ('--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' +
                   name + '"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
         body = (source_dir / name).read_bytes()
-        request("/upload?path=/plugins/matter&overwrite=1", header + body + ("\r\n--" + boundary + "--\r\n").encode(),
+        request("/upload?" + urlencode({"path": directory, "overwrite": 1}), header + body + ("\r\n--" + boundary + "--\r\n").encode(),
                 {"Content-Type": "multipart/form-data; boundary=" + boundary})
-        if request("/download?" + urlencode({"path": "/plugins/matter/" + name})) != body:
+        if request("/download?" + urlencode({"path": directory + "/" + name})) != body:
             raise ValueError("The reader could not verify " + name + ". Use the prepared Card Setup folder.")
 
 
 def pair_wifi(host, card):
-    files = ["README.md", "plugin.js", "device.json", "manifest.json", "config.json"]
+    files = ["README.md", "DETAILS.md", "plugin.js", "device.json", "manifest.json"]
     if (card / "server.json").is_file():
         files.append("server.json")
+    files.append("config.json")
     upload_plugin_files(host, card, tuple(files))
     print("Paired over Wi-Fi. Exit File Transfer now.")
 
@@ -244,13 +257,13 @@ def update_plugin(host=None):
     if not host:
         raise ValueError("Enter the private Wi-Fi address shown on the reader.")
     # Never read or write config.json over HTTP so SD-card-paired reader keys never cross Wi-Fi.
-    upload_plugin_files(host, plugin, ("README.md", "plugin.js", "device.json", "manifest.json"))
-    print("Updated plugin files on the reader. Make sure your Worker (option 1) or local companion is updated too.")
+    upload_plugin_files(host, plugin, ("README.md", "DETAILS.md", "plugin.js", "device.json", "manifest.json"))
+    print("Updated plugin files on the reader. Update your Worker or local companion too.")
     print("Exit File Transfer now.")
 
 
 def prompt_pairing(card, origin, key):
-    print("Worker connected. Copy this matter folder into /plugins on the SD card:")
+    print("Worker connected. For SD setup, copy this folder into the existing plugin location or use /plugins for a new install.")
     print(card)
     if probe_reader("crosspoint.local"):
         print("Found reader at crosspoint.local. Wi-Fi pairing sends the reader key over unencrypted HTTP.")

@@ -25,7 +25,7 @@ import (
 	"golang.org/x/term"
 )
 
-//go:embed matter.crosspoint-plugin/manifest.json matter.crosspoint-plugin/device.json matter.crosspoint-plugin/plugin.js matter.crosspoint-plugin/README.md
+//go:embed matter.crosspoint-plugin/manifest.json matter.crosspoint-plugin/device.json matter.crosspoint-plugin/plugin.js matter.crosspoint-plugin/README.md matter.crosspoint-plugin/DETAILS.md
 var payload embed.FS
 
 type linkConfig struct {
@@ -210,7 +210,7 @@ func run() error {
 		return err
 	}
 	if changed || *pair {
-		fmt.Printf("\nCopy the matter folder into plugins at the top of your reader’s SD card.\n%s\n", folder)
+		fmt.Printf("\nFor a new SD install, copy the matter folder into /plugins. For an existing install, use the pairing code below.\n%s\n", folder)
 		fmt.Printf("Already installed the plugin? Paste this pairing code into the Matter card on the reader’s web settings page:\n%s#%s\n", conf.Server, conf.Key)
 		go reveal(filepath.Dir(folder))
 	}

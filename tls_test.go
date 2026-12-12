@@ -15,7 +15,16 @@ func TestReaderTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewUnstartedServer(newBridge("fixture-key", newClient("mat_fixture"), io.Discard))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/me" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		io.WriteString(w, "{\"id\":\"usr_fixture\"}")
+	}))
+	defer upstream.Close()
+	api := newClient("mat_fixture")
+	api.base = upstream.URL
+	srv := httptest.NewUnstartedServer(newBridge("fixture-key", api, io.Discard))
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, CurvePreferences: []tls.CurveID{tls.CurveP256}}
 	srv.StartTLS()
 	defer srv.Close()

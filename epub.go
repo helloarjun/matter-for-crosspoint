@@ -233,17 +233,22 @@ func makeEPUB(i item) ([]byte, error) {
 }
 
 func makeDigestEPUB(id, title string, items []item) ([]byte, error) {
-	var sections []section
+	sections := []section{{label: "Contents"}}
+	var contents strings.Builder
+	contents.WriteString("<h1>" + esc(title) + "</h1><h2>In this edition</h2><ol>")
 	var latest time.Time
 	for _, it := range items {
 		part, err := renderArticleSections(it)
 		if err != nil {
 			return nil, err
 		}
+		fmt.Fprintf(&contents, "<li><a href=\"part-%d.xhtml\">%s</a> · %d min</li>", len(sections)+1, esc(it.title()), max(1, estimatedMinutes(len(strings.Fields(it.Markdown)))))
 		sections = append(sections, part...)
 		if ts, err := time.Parse(time.RFC3339, it.Updated); err == nil && ts.After(latest) {
 			latest = ts
 		}
 	}
+	contents.WriteString("</ol>")
+	sections[0].body = contents.String()
 	return packEPUB(id, esc(title), "Matter Digest", "", latest, sections)
 }

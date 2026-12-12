@@ -4,9 +4,11 @@ Read saved Matter articles and newsletters on a CrossPoint e-reader. This indepe
 
 ## Setup options
 
-1. **Browser Sync:** Load the **browser-sync** extension package in desktop Chrome. Open **Home → File Transfer → Join Network** on the X3 and **Matter Browser Sync for CrossPoint** from Chrome’s Extensions menu. Enter the reader address and your Matter token in the extension tab, pick a shelf, and select **Sync to Reader**. Use trusted Wi-Fi for the EPUBs. The token goes directly to Matter over HTTPS.
+1. **Browser Sync:** Load the **browser-sync** extension package in desktop Chrome. Open **Home → File Transfer → Join Network** on the X3 and **Matter Browser Sync for CrossPoint** from Chrome’s Extensions menu. Enter the reader address and your Matter token in the extension tab, pick a shelf, select **Preview articles**, then send your selection. Use trusted Wi-Fi for the EPUBs. The token goes directly to Matter over HTTPS.
 2. **Cloudflare Worker (browse on the reader anywhere):** Run the Cloudflare setup package on your computer, then pair by SD card (`Card Setup/matter`) or trusted home Wi-Fi.
 3. **Local Companion (browse on the reader on home Wi-Fi):** Run the companion app on your computer while browsing or fetching, then pair by SD card or the **Matter** web settings card.
+
+If you installed Matter through Plugin Hub, use the Matter card in the reader’s web interface to pair or disconnect. For SD setup, update the existing folder. The usual Hub location is /.crosspoint/plugins/matter.
 
 ## Reading
 

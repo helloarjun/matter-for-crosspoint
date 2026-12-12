@@ -73,6 +73,15 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/pair" {
+		var account struct{ ID string }
+		if err := b.lib.api.get(r.Context(), "/me", nil, &account); err != nil {
+			b.report(w, err)
+			return
+		}
+		if account.ID == "" {
+			http.Error(w, "Could not verify Matter access.", 502)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"service":"matter-crosspoint","version":1}`)
 		return
@@ -88,7 +97,7 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	native := r.UserAgent() == "CrossPoint" || r.Header.Get("X-Matter-Filenames") == "title"
-	if shelf, found := strings.CutPrefix(r.URL.Path, "/library/"); found && (shelf == "queue" || shelf == "inbox" || shelf == "archive" || shelf == "starred" || shelf == "articles" || shelf == "newsletters" || shelf == "digests" || validTag.MatchString(shelf)) {
+	if shelf, found := strings.CutPrefix(r.URL.Path, "/library/"); found && (shelf == "queue" || shelf == "inbox" || shelf == "archive" || shelf == "starred" || shelf == "articles" || shelf == "newsletters" || shelf == "digests" || isLengthShelf(shelf) || validTag.MatchString(shelf)) {
 		q := r.URL.Query()
 		offset, err := strconv.Atoi(q.Get("offset"))
 		if err != nil || offset < 0 || offset%pageSize != 0 || q.Get("limit") != strconv.Itoa(pageSize+1) {

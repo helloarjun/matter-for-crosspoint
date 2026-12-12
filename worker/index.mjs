@@ -1,10 +1,11 @@
 import { downloadStem, layoutSeparator, resolveBookID } from "./filenames.mjs";
-import { makeDigestEPUB, makeEPUB } from "./epub.mjs";
+import { makeDigestEPUB, makeEPUB, estimatedMinutes, readingShelf } from "./epub.mjs";
 
 const itemID = /^itm_[A-Za-z0-9_-]{1,64}$/;
 const tagID = /^tag_[A-Za-z0-9_-]{1,64}$/;
 const digestID = /^dig_(queue|starred|newsletters)_(\d{8})$/;
-const fixedShelves = new Set(["queue", "inbox", "archive", "starred", "articles", "newsletters", "digests"]);
+const lengthShelves = new Set(["short", "medium", "long"]);
+const fixedShelves = new Set([...lengthShelves, "queue", "inbox", "archive", "starred", "articles", "newsletters", "digests"]);
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const digestMaxItems = 5;
 const digestMaxMarkdown = 180 * 1024;
@@ -42,7 +43,7 @@ async function matter(env, path, query = {}) {
     throw new Problem(429, "Matter is busy. Try again later.", /^\d+$/.test(wait ?? "") ? {"Retry-After": wait} : {});
   }
   if (response.status === 404) throw new Problem(404, "This item is unavailable. Reopen the list.");
-  if (response.status === 401 || response.status === 403) throw new Problem(502, "Check the Worker’s Matter token and your Matter Pro access.");
+  if (response.status === 401 || response.status === 403) throw new Problem(path === "/me" ? 403 : 502, "Check the Worker’s Matter token and your Matter Pro access.");
   if (response.status !== 200 || !response.body) throw new Problem(502, "Could not reach Matter. Try again later.");
   const reader = response.body.getReader();
   const parts = [];
@@ -176,6 +177,7 @@ async function digestEdition(env, id) {
 
 async function list(env, shelf, offset, titleFilenames) {
   const filters = {status: shelf, content_type: "article,newsletter", order: shelf === "inbox" ? "inbox_position" : "library_position", limit: 100};
+  if (lengthShelves.has(shelf)) filters.status = "queue";
   if (shelf === "starred") Object.assign(filters, {status: "all", is_favorite: true});
   if (shelf === "articles") Object.assign(filters, {status: "queue", content_type: "article"});
   if (shelf === "newsletters") Object.assign(filters, {status: "queue", content_type: "newsletter"});
@@ -196,10 +198,13 @@ async function list(env, shelf, offset, titleFilenames) {
     if (!Array.isArray(data.results) || (data.has_more && (!data.next_cursor || data.next_cursor === page.cursor))) {
       throw new Problem(502, "Matter returned an incomplete list. Reopen it to retry.");
     }
-    const rows = data.results.filter(i => itemID.test(i.id)).map(i => {
+    const rows = data.results.filter(i => itemID.test(i.id) &&
+      (!lengthShelves.has(shelf) || readingShelf(i.word_count) === shelf)).map(i => {
       const baseTitle = i.title?.trim() || i.site_name || "Untitled article";
       const title = i.processing_status === "processing" ? "[Processing] " + baseTitle : baseTitle;
-      return { id: i.id, title, author: i.author?.name || i.site_name || "" };
+      const minutes = estimatedMinutes(i.word_count);
+      const author = [i.author?.name || i.site_name, minutes && minutes + " min"].filter(Boolean).join(" · ");
+      return { id: i.id, title, author };
     });
     const drop = Math.min(page.rows.length, Math.max(0, offset - page.start));
     page = {start: page.start + drop, rows: page.rows.slice(drop).concat(rows), cursor: data.next_cursor, more: data.has_more, time: Date.now()};

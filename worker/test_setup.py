@@ -121,7 +121,7 @@ class WifiSetup(unittest.TestCase):
                 self.assertEqual(url.hostname, "192.168.1.8")
                 if url.path == "/api/status":
                     return io.BytesIO(json.dumps({"firmwareFamily":"crosspoint","pluginCapabilities":",".join(requires)}).encode())
-                if url.path == "/api/files":
+                if url.path in ("/api/plugins", "/api/files"):
                     return io.BytesIO(b"[]")
                 if url.path == "/mkdir":
                     return io.BytesIO(b"ok")
@@ -138,7 +138,30 @@ class WifiSetup(unittest.TestCase):
             with patch("setup.build_opener") as opener:
                 opener.return_value.open.side_effect = response
                 setup.pair_wifi("http://192.168.1.8/", card)
-            self.assertEqual(uploads, ["README.md","plugin.js","device.json","manifest.json","config.json"])
+            self.assertEqual(uploads, ["README.md","DETAILS.md","plugin.js","device.json","manifest.json","config.json"])
+
+    def test_hub_install_uses_active_folder_and_rejects_paths_outside_plugin_roots(self):
+        plugin = Path(__file__).resolve().parents[1] / "matter.crosspoint-plugin"
+        requires = json.loads((plugin / "manifest.json").read_text())["compatibility"]["requires"]
+        def request(path, *args):
+            url = urlparse(path)
+            if url.path == "/api/status":
+                return json.dumps({"firmwareFamily": "crosspoint", "pluginCapabilities": ",".join(requires)})
+            if url.path == "/api/plugins":
+                return json.dumps([{"name": "matter", "dir": directory}])
+            dest = parse_qs(url.query)["path"][0]
+            if url.path == "/upload":
+                self.assertEqual(dest, directory)
+                return b"ok"
+            self.assertEqual(url.path, "/download")
+            self.assertEqual(dest, directory + "/plugin.js")
+            return (plugin / "plugin.js").read_bytes()
+        with patch("setup.reader_request", return_value=request):
+            for directory in ("/.crosspoint/plugins/matter", "/.plugins/matter", "/plugins/matter"):
+                setup.upload_plugin_files("crosspoint.local", plugin, ["plugin.js"])
+            directory = "/plugins/matter/../../private"
+            with self.assertRaisesRegex(ValueError, "Unexpected Matter"):
+                setup.upload_plugin_files("crosspoint.local", plugin, ["plugin.js"])
 
     def test_short_download_cannot_be_mistaken_for_a_valid_smaller_page_record(self):
         partial = io.BytesIO(b"1234")
@@ -168,7 +191,7 @@ class WifiSetup(unittest.TestCase):
             url = urlparse(req.full_url)
             if url.path == "/api/status":
                 return io.BytesIO(json.dumps({"firmwareFamily":"crosspoint","pluginCapabilities":",".join(requires)}).encode())
-            if url.path == "/api/files":
+            if url.path in ("/api/plugins", "/api/files"):
                 return io.BytesIO(b"[]")
             if url.path == "/mkdir":
                 return io.BytesIO(b"ok")
@@ -182,7 +205,7 @@ class WifiSetup(unittest.TestCase):
         with patch("setup.build_opener") as opener:
             opener.return_value.open.side_effect = response
             setup.update_plugin("192.168.1.9")
-        self.assertEqual(uploads, ["README.md", "plugin.js", "device.json", "manifest.json"])
+        self.assertEqual(uploads, ["README.md", "DETAILS.md", "plugin.js", "device.json", "manifest.json"])
 
     def test_prompt_pairing_defaults_return_to_sd_and_requires_explicit_wifi_opt_in(self):
         with tempfile.TemporaryDirectory() as tmp:

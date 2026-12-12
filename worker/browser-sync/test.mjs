@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { strFromU8, unzipSync } from "fflate";
+import { makeEPUB, makeDigestEPUB, readingShelf } from "../epub.mjs";
+import { loadPictures } from "./images.mjs";
 import { readerOrigin, syncShelf } from "./sync.mjs";
 
 const reader = "http://crosspoint.local";
@@ -95,7 +97,7 @@ function fixture(articles, { existingFiles = [], folder = true, failFirst = fals
     return new Response("File uploaded successfully: " + part.name);
   };
   const progress = [];
-  return { saved, urls, messages, progress, run: () => syncShelf({
+  return { saved, urls, messages, progress, get, run: () => syncShelf({
     address: reader, shelf: "starred", count: 3, token, fetcher: get,
     onItem: (...args) => messages.push(args), onProgress: event => progress.push(event)
   }) };
@@ -205,4 +207,100 @@ test("reader settings expose only the paired-host form; the extension has no con
   assert.equal(manifest.content_scripts, undefined);
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.permissions, undefined);
+});
+
+test("unread selection follows opaque cursors and only transfers the chosen new items", async () => {
+  const f = fixture([article, second], {existingFiles: ["itm_old.epub"]});
+  const pages = [];
+  const fetcher = async (url, options) => {
+    const dest = new URL(url);
+    if (dest.pathname !== "/public/v1/items") return f.get(url, options);
+    pages.push(dest.searchParams.get("cursor"));
+    if (pages.length === 1) {
+      return Response.json({has_more: true, next_cursor: "a+/=", results: [
+        {id:"itm_old", reading_progress:0}, {id:"itm_read", reading_progress:1},
+        {id:"itm_started", reading_progress:0.1}, {id:"itm_busy", processing_status:"processing", reading_progress:0}
+      ]});
+    }
+    return Response.json({results: [article, second, second].map(item => ({
+      id:item.id, title:item.title, reading_progress:0, word_count:920
+    }))});
+  };
+  const result = await syncShelf({address:reader, token, count:10, shelf:"short", unread:true, fetcher,
+    choose(rows) {
+      assert.deepEqual(rows.map(row => row.id), [article.id, second.id]);
+      assert.equal(rows[0].minutes, 4);
+      return new Set([second.id]);
+    }});
+  assert.deepEqual(pages, [null, "a+/="]);
+  assert.equal(result.saved, 1);
+  assert.ok(!f.urls.some(url => url.includes("/items/" + article.id)));
+});
+
+test("cancelling the preview performs no reader writes", async () => {
+  const f = fixture([article], {folder:false});
+  await syncShelf({address:reader, token, count:1, shelf:"starred", fetcher:f.get, choose:() => null});
+  assert.ok(f.urls.every(url => !/mkdir|upload|move|delete/.test(url)));
+});
+
+test("cleanup moves only confirmed archived books with matching embedded IDs", async () => {
+  const contents = new Map([
+    [article.id + ".epub", makeEPUB(article)],
+    ["itm_wrong.epub", makeEPUB(article)],
+    ["itm_active.epub", makeEPUB({...article, id:"itm_active"})],
+    ["unrelated.epub", new Uint8Array([1])]
+  ]);
+  const moves = [];
+  const fetcher = async (url, options) => {
+    const dest = new URL(url);
+    if (dest.origin === "https://api.getmatter.com") {
+      const id = dest.pathname.split("/").pop();
+      if (id === "items") return Response.json({results:[]});
+      return Response.json({id, status:id === "itm_active" ? "queue" : "archive"});
+    }
+    assert.equal(options.headers, undefined);
+    const path = dest.searchParams.get("path");
+    switch (dest.pathname) {
+      case "/api/status": return Response.json({firmwareFamily:"crosspoint"});
+      case "/api/files": return Response.json(path === "/" ? [{name:"Matter",isDirectory:true}] :
+        [...contents].map(([name, data]) => ({name,size:data.length,isDirectory:false})));
+      case "/download": {
+        const data = contents.get(path.split("/").pop());
+        return new Response(data, {headers:{"Content-Length":String(data.length)}});
+      }
+      case "/mkdir": return new Response("ok");
+      case "/move": moves.push(Object.fromEntries(options.body)); return new Response("ok");
+      default: assert.fail(dest.pathname);
+    }
+  };
+  await syncShelf({address:reader, token, count:1, shelf:"queue", fetcher, cleanup:true});
+  assert.deepEqual(moves, [{path:"/Matter/" + article.id + ".epub", dest:"/Matter/Archived"}]);
+});
+
+test("optional pictures are local EPUB resources and requests omit credentials", async () => {
+  const src = "https://images.example.org/a.png";
+  const markdown = "![Map & key](" + src + ") ![LAN](https://127.0.0.1/a) ![B](http://example.org/b)";
+  const calls = [];
+  const pictures = await loadPictures(markdown, async (url, options) => {
+    calls.push({url, options});
+    return new Response(null, {status:403});
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, src);
+  assert.equal(calls[0].options.credentials, "omit");
+  assert.equal(calls[0].options.headers, undefined);
+  assert.equal(calls[0].options.redirect, "error");
+  pictures.set(src, {name:"image-0.jpg",data:new Uint8Array([1,2,3])});
+  const files = unzipSync(makeEPUB({...article, markdown}, pictures));
+  assert.ok(files["EPUB/image-0.jpg"]);
+  assert.match(strFromU8(files["EPUB/part-1.xhtml"]), /<img src="image-0.jpg" alt="Map &amp; key"/);
+  assert.match(strFromU8(files["EPUB/package.opf"]), /media-type="image\/jpeg"/);
+});
+
+test("digest front page links to the first chapter of each article and uses time boundaries", () => {
+  assert.deepEqual([0, 1150, 1380, 3450, 3680].map(readingShelf), ["","short","medium","medium","long"]);
+  const files = unzipSync(makeDigestEPUB("dig_queue_20261212", "Queue Digest", [article, second]));
+  const contents = strFromU8(files["EPUB/part-1.xhtml"]);
+  assert.match(contents, /In this edition/);
+  for (const n of [2, 3]) assert.ok(contents.includes('href="part-' + n + '.xhtml"'));
 });

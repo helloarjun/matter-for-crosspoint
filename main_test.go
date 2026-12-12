@@ -257,7 +257,7 @@ func TestPairingAndPayload(t *testing.T) {
 	if err != nil || json.Unmarshal(blob, &manifest) != nil {
 		t.Fatal("manifest")
 	}
-	if manifest.Name != "matter" || len(manifest.Files) != 4 {
+	if manifest.Name != "matter" || len(manifest.Files) != 5 {
 		t.Fatal(manifest)
 	}
 	for _, file := range manifest.Files {
@@ -292,7 +292,7 @@ func TestPairingAndPayload(t *testing.T) {
 		}
 	}
 	for _, l := range native.Browse.Lists {
-		route := strings.ToLower(l.Title) + "?"
+		route := strings.TrimSuffix(strings.ToLower(l.Title), " reads") + "?"
 		if kind, ok := strings.CutSuffix(strings.ToLower(l.Title), " digest"); ok {
 			route = "digests?kind=" + kind + "&"
 		}
@@ -554,5 +554,29 @@ func TestSharedFixtureAndDeviceContract(t *testing.T) {
 		if res := call(t, h, "GET", path, "reader", ""); res.Code != 200 {
 			t.Fatalf("device.json shelf %s returned %d: %s", path, res.Code, res.Body.String())
 		}
+	}
+}
+
+func TestReadingTimeShelvesAndDigestContents(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("status") != "queue" {
+			t.Errorf("wrong shelf: %s", r.URL)
+		}
+		fmt.Fprint(w, `{"results":[{"id":"itm_s","word_count":1150},{"id":"itm_m","word_count":3450},{"id":"itm_l","word_count":3680},{"id":"itm_unknown"}]}`)
+	}))
+	defer up.Close()
+	api := newClient("fixture")
+	api.base = up.URL
+	h := newBridge("reader", api, io.Discard)
+	for _, tc := range []struct{ shelf, minutes string }{{"short", "5"}, {"medium", "15"}, {"long", "16"}} {
+		res := call(t, h, "GET", "/library/"+tc.shelf+"?offset=0&limit=9", "reader", "")
+		var body struct{ Items []row }
+		if json.Unmarshal(res.Body.Bytes(), &body) != nil || len(body.Items) != 1 || body.Items[0].Author != tc.minutes+" min" {
+			t.Fatalf("unexpected %s rows: %s", tc.shelf, res.Body)
+		}
+	}
+	book, err := makeDigestEPUB("dig_queue_20261212", "Queue Digest", []item{demoItem(), demoItem()})
+	if err != nil || !bytes.Contains(book, []byte("In this edition")) || !bytes.Contains(book, []byte("part-3.xhtml")) {
+		t.Fatal("missing digest contents", err)
 	}
 }

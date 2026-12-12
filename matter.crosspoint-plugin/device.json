@@ -32,6 +32,18 @@
         "url": "{cfg.server}/library/starred?offset={offset}&limit={limit}"
       },
       {
+        "title": "Short reads",
+        "url": "{cfg.server}/library/short?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Medium reads",
+        "url": "{cfg.server}/library/medium?offset={offset}&limit={limit}"
+      },
+      {
+        "title": "Long reads",
+        "url": "{cfg.server}/library/long?offset={offset}&limit={limit}"
+      },
+      {
         "title": "Queue Digest",
         "url": "{cfg.server}/library/digests?kind=queue&offset={offset}&limit={limit}"
       },

@@ -4,6 +4,24 @@ CrossPoint.registerPlugin((container, api) => {
   title.textContent = "Matter";
   const current = document.createElement("p");
   current.textContent = "";
+  const guide = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Choose a connection";
+  guide.appendChild(summary);
+  for (const help of [
+    "Home Wi-Fi · Start Local Companion on your computer and paste its pairing code below.",
+    "Away from home · Run Cloudflare Worker setup and use its pairing code.",
+    "Occasional transfers · Open Browser Sync in Chrome to send articles without pairing."
+  ]) {
+    const option = document.createElement("div");
+    option.textContent = help;
+    guide.appendChild(option);
+  }
+  guide.open = true;
+  const disconnect = document.createElement("button");
+  disconnect.type = "button";
+  disconnect.textContent = "Disconnect reader";
+  disconnect.hidden = true;
   const form = document.createElement("form");
   const label = document.createElement("label");
   label.textContent = "Pairing Code ";
@@ -18,25 +36,54 @@ CrossPoint.registerPlugin((container, api) => {
   submit.textContent = "Pair Reader";
   const status = document.createElement("p");
   status.setAttribute("role", "status");
-  status.textContent = "Paste the pairing code from your Mac companion or Worker setup.";
+  status.textContent = "Use the full code from your companion or Worker. Keep your Matter token on your computer.";
   form.append(label, submit);
-  container.append(title, current, form, status);
+  container.append(title, current, guide, form, status, disconnect);
 
   const dir = api.dir.replace(/\/$/, "");
   const configPath = dir + "/config.json";
   const serverPath = dir + "/server.json";
+  let changed = false;
   function showServer(server) {
     if (typeof server === "string" && server.startsWith("https://")) {
       current.textContent = "Paired with " + server;
+      disconnect.hidden = false;
+      guide.open = false;
+      submit.textContent = "Replace pairing";
     }
   }
   // Read only non-secret server.json so reader_key in config.json is never fetched over HTTP.
   if (typeof fetch === "function") {
     fetch("/download?path=" + encodeURIComponent(serverPath))
       .then(r => (r && r.ok ? r.json() : null))
-      .then(info => info && showServer(info.server))
+      .then(info => !changed && info && showServer(info.server))
       .catch(() => {});
   }
+
+  disconnect.addEventListener("click", async () => {
+    if (submit.disabled || !confirm("Disconnect Matter on this reader? You’ll need a pairing code to reconnect. Downloaded books stay on the reader.")) return;
+    submit.disabled = disconnect.disabled = true;
+    try {
+      // Clear the private credential first. Never request it over File Transfer.
+      await api.writeFile(configPath, btoa("{}"));
+      changed = true;
+      input.value = "";
+      current.textContent = "";
+      guide.open = true;
+      submit.textContent = "Pair Reader";
+      disconnect.hidden = true;
+      status.textContent = "Disconnected.";
+      try {
+        await api.writeFile(serverPath, btoa("{}"));
+      } catch {
+        status.textContent = "Disconnected. The previous address may still appear until you pair again.";
+      }
+    } catch {
+      status.textContent = "Could not disconnect. Check the SD card and try again.";
+    } finally {
+      submit.disabled = disconnect.disabled = false;
+    }
+  });
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -56,16 +103,28 @@ CrossPoint.registerPlugin((container, api) => {
     }
     const server = match[1];
     const key = match[4];
-    submit.disabled = true;
+    submit.disabled = disconnect.disabled = true;
     status.textContent = "Checking the connection.";
     try {
       const reply = await api.relay("GET", server + "/pair", {Authorization: "Bearer " + key}, "");
+      const problems = {
+        401: "Could not pair. Copy a fresh pairing code from your companion or Worker.",
+        403: "Check your Matter Pro subscription and update the API token on your host.",
+        429: "Matter is busy. Wait a minute and retry.",
+        502: "Your host could not reach Matter. Check its internet connection and retry.",
+        503: "Finish adding the Matter token and reader key in your Worker settings."
+      };
+      if (problems[reply.status]) {
+        status.textContent = problems[reply.status];
+        submit.disabled = disconnect.disabled = false;
+        return;
+      }
       if (reply.status !== 200 || JSON.parse(reply.body).service !== "matter-crosspoint") {
         throw new Error("pair");
       }
     } catch {
-      status.textContent = match[2] ? "Could not pair. Open the companion on the same Wi-Fi and copy its current code." : "Could not pair. Check the Worker address and secrets, then copy its pairing code again.";
-      submit.disabled = false;
+      status.textContent = match[2] ? "Could not pair. Open the companion on the same Wi-Fi and copy its current code." : "Could not reach your Worker. Check Wi-Fi and the Worker address, then retry.";
+      submit.disabled = disconnect.disabled = false;
       return;
     }
     try {
@@ -75,12 +134,13 @@ CrossPoint.registerPlugin((container, api) => {
         await api.writeFile(serverPath, btoa(JSON.stringify({server})));
       } catch {}
       input.value = "";
+      changed = true;
       showServer(server);
       status.textContent = "Paired. Exit File Transfer and open Home → Plugins → Matter on the reader.";
     } catch {
       status.textContent = "Could not save pairing. Check the reader’s SD card, then try again.";
     } finally {
-      submit.disabled = false;
+      submit.disabled = disconnect.disabled = false;
     }
   });
 });
